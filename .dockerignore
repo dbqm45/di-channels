@@ -1,0 +1,7 @@
+# The image takes only package.json and src/ (Dockerfile); secrets and everything else stay out of the build context.
+**/node_modules
+**/.env
+**/.env.*
+.git
+.github
+test

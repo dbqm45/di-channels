@@ -73,5 +73,27 @@ Krok po kroku z tunelem, kluczami i rozwiązywaniem problemów: [`slack-setup.md
    [`slack/manifest.yaml`](slack/manifest.yaml) z `PUBLIC_URL` zamienionym na adres usługi.
 3. **Install to Workspace**; potem Signing Secret i Bot User OAuth Token do zmiennych powyżej.
 
-Slack wymaga publicznego adresu https; do testów wystarczy tunel do `localhost:3100`. Hosting docelowy — razem
-z decyzją DA4.
+Slack wymaga publicznego adresu https; do testów wystarczy tunel do `localhost:3100`.
+
+## Kontener
+
+Obraz to tylko `package.json` i `src/` (bez `npm ci`, bo usługa nie ma zależności w czasie działania); działa jako
+użytkownik `node`, ze sprawdzaniem `/health`. `compose.yaml` uruchamia go z `.env` i wystawia port tylko na
+`127.0.0.1:3100`; publiczny adres https daje proxy przed nim (Caddy suity albo inne), a ten adres trafia do
+`slack/manifest.yaml` jako `PUBLIC_URL`.
+
+```bash
+cp .env.example .env     # uzupełnij klucze
+docker compose up -d --build
+```
+
+- **Jedna replika.** Znaczniki „już wysłane” (ponowne zdarzenie od pdi) i pamięć podręczna osób są w pamięci
+  procesu: po restarcie ponowne wysłanie tego samego zdarzenia przez pdi przejdzie drugi raz, a druga replika nie
+  wie o pierwszej.
+- **Zatrzymanie:** SIGTERM kończy trwające żądania i zamyka proces (najwyżej 5 s), więc `docker stop` nie czeka na
+  zabicie po 10 s.
+- `test/container.test.ts` pilnuje, że obraz nie potrzebuje instalacji zależności; CI buduje obraz przy każdym PR,
+  a każdy commit na `main` po zielonych testach publikuje go (po sprawdzeniu `/health`) jako
+  `ghcr.io/dbqm45/di-channels:latest` i `:sha-<commit>`.
+
+Gdzie stoi usługa: jeszcze nie rozstrzygnięte (DA4a mówi Hetzner; rozważany jeden dostawca dla całej suity).
