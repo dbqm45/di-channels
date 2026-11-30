@@ -27,3 +27,45 @@ jobs:
       - run: npm test
       - name: Build the container image
         run: docker build --tag di-channels:ci .
+
+  # The container image of every commit on main whose tests passed: smoke-tested (/health answers) and pushed to
+  # GitHub Container Registry as ghcr.io/dbqm45/di-channels :latest and :sha-<commit>. No version tag: no release
+  # workflow yet. Plain docker commands, no third-party actions; dbqm45/di-deploy runs this image.
+  image:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          docker build --tag di-channels:candidate \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+      - name: Smoke test
+        run: |
+          docker run -d --name smoke -p 127.0.0.1:3100:3100 -e SLACK_SIGNING_SECRET=smoke -e SLACK_BOT_TOKEN=xoxb-smoke \
+            -e CI_CHANNELS_SIGNING_SECRET=smoke -e DI_DEFINITION_URL=https://definition.smoke.invalid di-channels:candidate
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3100/health && exit 0
+            sleep 2
+          done
+          docker logs smoke
+          exit 1
+      - name: Push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for tag in latest "sha-$GITHUB_SHA"; do
+            docker tag di-channels:candidate "$image:$tag"
+            docker push --quiet "$image:$tag"
+            echo "pushed $image:$tag"
+          done

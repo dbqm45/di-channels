@@ -92,6 +92,8 @@ docker compose up -d --build
   wie o pierwszej.
 - **Zatrzymanie:** SIGTERM kończy trwające żądania i zamyka proces (najwyżej 5 s), więc `docker stop` nie czeka na
   zabicie po 10 s.
-- `test/container.test.ts` pilnuje, że obraz nie potrzebuje instalacji zależności; CI buduje obraz przy każdym PR.
+- `test/container.test.ts` pilnuje, że obraz nie potrzebuje instalacji zależności; CI buduje obraz przy każdym PR,
+  a każdy commit na `main` po zielonych testach publikuje go (po sprawdzeniu `/health`) jako
+  `ghcr.io/dbqm45/di-channels:latest` i `:sha-<commit>`.
 
 Gdzie stoi usługa: jeszcze nie rozstrzygnięte (DA4a mówi Hetzner; rozważany jeden dostawca dla całej suity).
