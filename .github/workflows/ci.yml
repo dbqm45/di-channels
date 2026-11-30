@@ -25,3 +25,5 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Build the container image
+        run: docker build --tag di-channels:ci .

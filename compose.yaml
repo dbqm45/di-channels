@@ -1,0 +1,19 @@
+# DI Channels on one machine with Docker Compose. Slack and DI Decision reach it through a TLS proxy in front of the
+# port (the suite's Caddy, or any other); the Slack app's request URLs use that public https address.
+#
+#   cp .env.example .env     # fill it in; never committed
+#   docker compose up -d --build
+#
+# One replica only: the "already sent" marks (duplicate events from pdi) and the people cache live in memory, so a
+# restart forgets them (README.md, "Kontener").
+services:
+  app:
+    build: .
+    image: di-channels:${DI_CHANNELS_IMAGE_TAG:-local}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "3100"
+    # Only on the machine itself: the TLS proxy in front is the public address.
+    ports:
+      - "127.0.0.1:${DI_CHANNELS_PORT:-3100}:3100"
