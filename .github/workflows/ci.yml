@@ -52,7 +52,7 @@ jobs:
         run: |
           docker run -d --name smoke -p 127.0.0.1:3100:3100 -e SLACK_SIGNING_SECRET=smoke -e SLACK_BOT_TOKEN=xoxb-smoke \
             -e CI_CHANNELS_SIGNING_SECRET=smoke -e DI_DEFINITION_URL=https://definition.smoke.invalid di-channels:candidate
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             curl -fsS http://127.0.0.1:3100/health && exit 0
             sleep 2
           done
