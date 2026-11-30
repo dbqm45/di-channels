@@ -10,4 +10,4 @@ DI Channels — usługa Delivery Intelligence Suite w komunikatorach (Slack na s
 - Nie loguj treści pytań, tokenów ani sekretów.
 - Przed commitem: `npm run typecheck && npm test`; CI robi to samo.
 - Commity i tytuły PR: Conventional Commits po angielsku, tryb rozkazujący, bez kropki, ≤ 72 znaki. Praca na
-  gałęzi, PR do `main`.
+  gałęzi, PR do `main`, scalanie squash. Wersję i `CHANGELOG.md` ustawia workflow Release (`RELEASING.md`).

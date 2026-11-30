@@ -1,71 +1,41 @@
 name: CI
 
+# On every PR: the title (PRs are squash-merged, so it becomes the commit on main and drives the version,
+# RELEASING.md), types, tests and the image build. A title edit re-checks only the title. Pushes to main are tested
+# by the Release workflow, which also publishes the image.
 on:
-  push:
-    branches: [main]
   pull_request:
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+    types: [opened, edited, synchronize, reopened]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && 'title' || 'code' }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    if: github.event.action != 'edited' || github.event.changes.title
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - name: Build the container image
-        run: docker build --tag di-channels:ci .
-
-  # The container image of every commit on main whose tests passed: smoke-tested (/health answers) and pushed to
-  # GitHub Container Registry as ghcr.io/dbqm45/di-channels :latest and :sha-<commit>. No version tag: no release
-  # workflow yet. Plain docker commands, no third-party actions; dbqm45/di-deploy runs this image.
-  image:
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Build
-        run: |
-          docker build --tag di-channels:candidate \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
-      - name: Smoke test
-        run: |
-          docker run -d --name smoke -p 127.0.0.1:3100:3100 -e SLACK_SIGNING_SECRET=smoke -e SLACK_BOT_TOKEN=xoxb-smoke \
-            -e CI_CHANNELS_SIGNING_SECRET=smoke -e DI_DEFINITION_URL=https://definition.smoke.invalid di-channels:candidate
-          for _ in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:3100/health && exit 0
-            sleep 2
-          done
-          docker logs smoke
-          exit 1
-      - name: Push
+      # The title goes through an environment variable, never into the script text.
+      - name: Conventional Commits PR title
+        run: node scripts/check-commit-message.ts "$TITLE"
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for tag in latest "sha-$GITHUB_SHA"; do
-            docker tag di-channels:candidate "$image:$tag"
-            docker push --quiet "$image:$tag"
-            echo "pushed $image:$tag"
-          done
+          TITLE: ${{ github.event.pull_request.title }}
+      - if: github.event.action != 'edited'
+        run: npm ci
+      - if: github.event.action != 'edited'
+        run: npm run typecheck
+      - if: github.event.action != 'edited'
+        run: npm test
+      - name: Image builds
+        if: github.event.action != 'edited'
+        run: docker build -q -t di-channels:ci .
