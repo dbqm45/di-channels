@@ -1,0 +1,10 @@
+# Changelog
+
+Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
+
+## [0.1.0] - 2026-11-30
+
+### Added
+
+- the first versioned release: the Slack app of the suite (`/di-question` to DI Definition, waiting gates from pdi,
+  people found through di-identity); releases, a CHANGELOG and version-tagged images from now on

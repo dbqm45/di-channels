@@ -1,14 +1,19 @@
 {
   "name": "di-channels",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "DI Channels: the Delivery Intelligence Suite in chat apps (Slack first)",
   "type": "module",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.ts",
     "test": "node --test \"test/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint:commit": "node scripts/check-commit-message.ts",
+    "release": "node scripts/release.ts",
+    "hooks:install": "git config core.hooksPath .githooks"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

@@ -94,6 +94,7 @@ docker compose up -d --build
   zabicie po 10 s.
 - `test/container.test.ts` pilnuje, że obraz nie potrzebuje instalacji zależności; CI buduje obraz przy każdym PR,
   a każdy commit na `main` po zielonych testach publikuje go (po sprawdzeniu `/health`) jako
-  `ghcr.io/dbqm45/di-channels:latest` i `:sha-<commit>`.
+  `ghcr.io/dbqm45/di-channels:latest` i `:sha-<commit>`, a przy nowej wersji także `:X.Y.Z` (workflow Release,
+  [`RELEASING.md`](RELEASING.md)).
 
 Gdzie stoi usługa: jeszcze nie rozstrzygnięte (DA4a mówi Hetzner; rozważany jeden dostawca dla całej suity).
