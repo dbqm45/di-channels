@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.1] - 2026-12-01
+
+### Added
+
+- **connections:** report the Slack connection to the admin console (#17)
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
