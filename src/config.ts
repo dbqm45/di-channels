@@ -1,3 +1,4 @@
+import { MIN_SECRET_LENGTH } from './connections.ts';
 import type { Config } from './app.ts';
 
 /** Configuration from the environment; a missing setting stops the start with its name (never its value). */
@@ -25,7 +26,19 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     workspaces,
     ...waitingFrom(env),
     ...suiteFrom(env),
+    ...suiteConnectionsFrom(env),
   };
+}
+
+/** The admin console's question about the Slack connection: the secret it shares (≥ 32 characters) and the organization. */
+function suiteConnectionsFrom(env: Record<string, string | undefined>): Pick<Config, 'suiteConnections'> {
+  const secret = env.SUITE_CONNECTIONS_SECRET?.trim();
+  const organization = env.SUITE_ORGANIZATION?.trim();
+  if (!secret && !organization) return {};
+  if (!secret || !organization) throw new Error('SUITE_CONNECTIONS_SECRET and SUITE_ORGANIZATION go together');
+  if (secret.length < MIN_SECRET_LENGTH) throw new Error(`SUITE_CONNECTIONS_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(organization)) throw new Error('SUITE_ORGANIZATION must be a suite organization alias');
+  return { suiteConnections: { secret, organization } };
 }
 
 const httpsOrLoopback = (name: string, raw: string): string => {
