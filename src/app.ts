@@ -2,6 +2,7 @@ import { askDefinition, type AskResult, type ChannelQuestion, type DefinitionLin
 import { deliverAt, parseWaiting, pdiSignatureProblem, waitingText, type WaitingConfig } from './waiting.ts';
 import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from './suite.ts';
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
+import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
 export interface Config {
@@ -18,11 +19,15 @@ export interface Config {
   waiting?: WaitingConfig;
   /** The suite identity service, to send the suite person as the author (ADR 17); without it the Slack name. */
   suite?: SuiteLink;
+  /** The admin console's question about the Slack connection (Connections step 1b); without it the route is 404. */
+  suiteConnections?: SuiteConnections;
 }
 
 export interface Request {
   method: string;
   path: string;
+  /** The query as received, without `?` (signed by the admin console). */
+  query?: string;
   headers: Record<string, string | undefined>;
   body: string;
 }
@@ -44,6 +49,8 @@ export interface Deps {
   suitePerson?: FindSuitePerson;
   /** The Slack user of a suite person (suite.ts, DI Team T6); null when there is none. */
   slackUserOf?: FindSlackUser;
+  /** What the last Slack API calls said (connections.ts `trackSlack`). */
+  slackHealth?: SlackHealth;
 }
 
 /** How long the modal waits for the suite person before sending the question with the Slack name. */
@@ -72,6 +79,7 @@ export const outcome = (r: AskResult) => (r.ok ? (r.duplicate ? 'already added' 
 
 export async function handle(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   if (req.method === 'GET' && req.path === '/health') return ok({ ok: true });
+  if (req.method === 'GET' && req.path === SUMMARY_PATH) return connections(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/waiting') return waiting(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/asked') return asked(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/digest') return digest(req, cfg, deps);
@@ -84,6 +92,21 @@ export async function handle(req: Request, cfg: Config, deps: Deps): Promise<Res
   }
   const form = new URLSearchParams(req.body);
   return req.path === '/slack/commands' ? command(form, cfg, deps) : interaction(form, cfg, deps);
+}
+
+/** The admin console asks for the state of the Slack connection, signed over the path with its query. */
+function connections(req: Request, cfg: Config, deps: Deps): Response {
+  const link = cfg.suiteConnections;
+  if (!link) return { status: 404 };
+  const pathWithQuery = req.query ? `${req.path}?${req.query}` : req.path;
+  const problem = consoleSignatureProblem(link.secret, req.headers['x-di-timestamp'], pathWithQuery, req.headers['x-di-signature'], deps.now());
+  if (problem) {
+    deps.log(`refused a console request: ${problem}`);
+    return { status: 401 };
+  }
+  const organization = organizationOf(req.query ?? '');
+  if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' } };
+  return ok(connectionsSummary({ organization, served: link.organization, health: deps.slackHealth ?? {}, channels: Object.keys(cfg.workspaces).length, now: deps.now() }));
 }
 
 const otherTeam = (cfg: Config, team: string | undefined) => !!cfg.slackTeam && team !== cfg.slackTeam;

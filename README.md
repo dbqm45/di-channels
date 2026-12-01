@@ -62,7 +62,19 @@ npm start
 | `PDI_CHANNELS_SIGNING_SECRET` | „czeka na Ciebie”: ten sam sekret co w pdi; razem z `DI_CHANNELS_APPROVER` |
 | `DI_CHANNELS_APPROVER` | identyfikator zatwierdzającego w Slacku (`U…`; profil → ⋮ → Copy member ID) |
 | `DI_CHANNELS_TIMEZONE` | strefa godzin ciszy; domyślnie `Europe/Warsaw` |
+| `SUITE_CONNECTIONS_SECRET` | stan połączenia ze Slackiem dla Admin Console suity (ekran Connections): ten sam sekret co `CONNECTIONS_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki; razem z `SUITE_ORGANIZATION` |
+| `SUITE_ORGANIZATION` | alias organizacji suity, którą obsługuje ta instalacja |
 | `PORT` | domyślnie 3100 |
+
+### Stan połączenia dla Admin Console
+
+Z `SUITE_CONNECTIONS_SECRET` i `SUITE_ORGANIZATION` DI Channels odpowiada na `GET /api/suite/connections?organization=<alias>`
+(kontrakt suity 0.29.0, `connections-summary`). Żądanie konsoli niesie `X-DI-Timestamp` i
+`X-DI-Signature: v1=HMAC-SHA256(sekret, "<timestamp>.<ścieżka z zapytaniem>")`, okno 5 minut; inaczej 401. Odpowiedź
+dla obsługiwanej organizacji ma Slacka: `connected`, `expired` (Slack odrzucił token: `token_revoked`, `invalid_auth`,
+…) albo `error` (ostatnie wywołanie API Slacka się nie udało), liczbę kanałów z `DI_CHANNELS_WORKSPACES` i czas
+ostatniego udanego wywołania API (pamiętany w procesie). Inna organizacja dostaje pustą listę. Nigdy tokenu,
+identyfikatora kanału ani treści ze Slacka. Bez tych zmiennych trasy nie ma (404), a aplikacja działa jak dotąd.
 
 ## Aplikacja w Slacku
 
