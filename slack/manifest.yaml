@@ -12,6 +12,10 @@ features:
       type: message
       callback_id: di_add_question
       description: Adds this message as a question on a story in DI Definition
+    - name: Summarize thread
+      type: message
+      callback_id: di_summarize_thread
+      description: Summarizes this thread privately and offers to save its decision or report its problem
     - name: Save a decision
       type: message
       callback_id: di_record_decision

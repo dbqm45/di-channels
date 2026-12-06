@@ -209,7 +209,12 @@ zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from th
    Zobaczysz „This looks like a decision… Save decision”; okno zapisuje decyzję w pdi (musi mieć kontrakt 0.32.0 i wersję
    przyjmującą `decision.recorded` od `di-channels`). Skrót **⋮ → Save a decision** działa bez AI (wymaga tylko §9).
 
-Do modelu idzie tekst jednej wiadomości z obserwowanego kanału; powiedz o tym zespołowi przed włączeniem.
+6. Podsumowanie wątku: **⋮ → Summarize thread** na wiadomości w wątku, na kanale, na którym jest aplikacja. Odpowiedź widzi
+   tylko klikający. Gdy aplikacji nie ma na kanale, dostaniesz prośbę o zaproszenie jej (`/invite @DI Suite`).
+   Wymaga `ANTHROPIC_API_KEY` i `DI_CHANNELS_WATCH` (konfiguracja propozycji jest wspólna).
+
+Do modelu idzie tekst jednej wiadomości z obserwowanego kanału (propozycje) albo całego wątku po kliknięciu „Summarize
+thread”; powiedz o tym zespołowi przed włączeniem.
 
 ## Gdy coś nie działa
 

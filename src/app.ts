@@ -6,6 +6,7 @@ import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organization
 import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, type DecisionState } from './decision.ts';
 import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
+import { SUMMARIZE_CALLBACK, summarize, threadText, MAX_MESSAGES, type ThreadMessage } from './thread.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
@@ -193,7 +194,7 @@ interface Interaction {
   team?: { id?: string; domain?: string };
   user?: { id?: string; name?: string; username?: string };
   channel?: { id?: string };
-  message?: { text?: string; ts?: string };
+  message?: { text?: string; ts?: string; thread_ts?: string };
   actions?: { action_id?: string; value?: string }[];
   view?: { id?: string; callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } };
 }
@@ -239,6 +240,42 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
         }
       }
     }
+    return ok();
+  }
+
+  // Message shortcut "Summarize thread": read the thread, answer privately (response_url) with the summary and buttons.
+  if (p.type === 'message_action' && p.callback_id === SUMMARIZE_CALLBACK) {
+    const responseUrl = p.response_url ?? '';
+    if (!RESPONSE_URL.test(responseUrl)) return ok();
+    const answer = (extra: Record<string, unknown>) => deps.fetch(responseUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ response_type: 'ephemeral', replace_original: false, ...(p.message?.thread_ts && { thread_ts: p.message.thread_ts }), ...extra }) }).catch(() => undefined);
+    if (!cfg.suggest) {
+      deps.defer(answer({ text: 'Summaries are not set up for this workspace yet. Ask the person who installed DI Suite.' }));
+      return ok();
+    }
+    const channel = p.channel?.id ?? '';
+    const rootTs = p.message?.thread_ts ?? p.message?.ts ?? '';
+    const team = p.team?.id ?? '';
+    const link = messageLink(p.team?.domain, channel, rootTs) ?? `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(rootTs)}`;
+    const classifier = cfg.suggest.classifier;
+    deps.defer(
+      (async () => {
+        const read = await fetchReplies(deps, cfg.slackBotToken, channel, rootTs);
+        if (!read.ok) {
+          deps.log(`summary: could not read the thread: ${read.error}`);
+          return void (await answer({ text: read.error === 'not_in_channel' || read.error === 'channel_not_found' ? 'I can only read threads in channels I am a member of. Add the app to this channel (`/invite`) and try again.' : 'I could not read this thread.' }));
+        }
+        const text = threadText(read.messages);
+        if (!text) return void (await answer({ text: 'There is nothing to summarize in this thread yet.' }));
+        const s = await summarize({ ...classifier, fetch: deps.fetch }, text);
+        if (!s) {
+          deps.log('summary: the model did not answer');
+          return void (await answer({ text: 'I could not summarize this thread right now. Try again in a moment.' }));
+        }
+        const ref = { link, ...(s.decision && { decision: s.decision, at: { channel, ts: rootTs } }), ...(s.problem && { candidate: s.problem }) };
+        deps.log(`summary: shown to the person who asked (${s.decision ? 'decision' : 'no decision'}, ${s.problem ? 'problem' : 'no problem'})`);
+        await answer({ text: 'Thread summary', blocks: suggestionBlocks(ref, s.summary) });
+      })(),
+    );
     return ok();
   }
 
@@ -347,6 +384,15 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     });
   }
   return ok();
+}
+
+/** The replies of a thread (form-encoded, as `conversations.replies` expects); the bot must be in the channel. */
+async function fetchReplies(deps: Deps, token: string, channel: string, ts: string): Promise<{ ok: true; messages: ThreadMessage[] } | { ok: false; error: string }> {
+  const res = await deps
+    .fetch('https://slack.com/api/conversations.replies', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Bearer ${token}` }, body: new URLSearchParams({ channel, ts, limit: String(MAX_MESSAGES) }).toString() })
+    .catch(() => undefined);
+  const json = (await res?.json().catch(() => undefined)) as { ok?: boolean; error?: string; messages?: ThreadMessage[] } | undefined;
+  return json?.ok ? { ok: true, messages: json.messages ?? [] } : { ok: false, error: json?.error ?? 'no answer' };
 }
 
 const slackApi = async (deps: Deps, token: string, method: string, body: unknown): Promise<{ ok?: boolean; error?: string; channel?: { id?: string } }> => {
