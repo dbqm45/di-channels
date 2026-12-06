@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.4] - 2026-12-06
+
+### Added
+
+- **slack:** suggest saving a decision stated in a watched channel (#20)
+
 ## [0.1.3] - 2026-12-06
 
 ### Added
