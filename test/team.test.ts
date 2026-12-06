@@ -273,3 +273,52 @@ describe('escalated to you: "Escalate" in DI Decision (DI Team T7)', () => {
     assert.match(escalatedText(e), /Decide in DI Decision/);
   });
 });
+
+const informedRow = (extra: Record<string, unknown> = {}) => ({
+  item: 'evt-9', summary: 'Prośba o bramkę B2', change: 'CHG-9', gate: 'B2', state: 'waiting', service: 'charging-app', role: 'owner', url: 'http://127.0.0.1:8788/inbox', ...extra,
+});
+
+describe('three levels of notifications (N5) and service owners (AN4)', () => {
+  it('TN-01: "informed" comes only in the digest, and a digest with only that is sent', async () => {
+    const w = world(WORKING);
+    const body = digest({
+      id: `digest-${SUB_ADM}-2026-11-23`,
+      to: { person: SUB_ADM },
+      waiting: { total: 0, items: [] },
+      with_team: [],
+      to_discuss: { count: 0 },
+      unreachable: [],
+      in_your_services: [informedRow(), informedRow({ item: 'evt-8', change: 'CHG-8', state: 'decided', outcome: 'approved', role: 'deputy', service: 'charging-sessions' })],
+    });
+    assert.deepEqual((await handle(signed('/pdi/digest', body, WORKING), cfg, w.deps)).body, { delivered: 'now' });
+    const text = String(w.calls.find((c) => c.path === 'chat.postMessage')!.body.text);
+    assert.match(text, /\*In your services \(2\)\* — for your information, nothing to do/);
+    assert.match(text, /• charging-app — CHG-9 · B2: Prośba o bramkę B2 \(waiting for a decision\) <http:\/\/127\.0\.0\.1:8788\/inbox\|Open>/);
+    assert.match(text, /• charging-sessions \(you deputise\) — CHG-8 · B2: Prośba o bramkę B2 \(decided: approved\)/);
+    assert.doesNotMatch(text, /Decide>|Answer>/, 'nothing to act on');
+  });
+
+  it('TN-02: the approver\'s rows name the owners of the change\'s services', () => {
+    const items = [{ item: 'evt-1', summary: 'Prośba o bramkę B2', stage: 'new', due: '2026-11-30', change: 'CHG-1', gate: 'B2', owners: ['charging-app: Anna (zastępca: Marek)', 'a <b>'] }];
+    const d = parseDigest(digest({ waiting: { total: 1, items } }));
+    assert.ok(typeof d === 'object');
+    assert.match(digestText(d, 'Europe/Warsaw'), /Prośba o bramkę B2 \(due 2026-11-30\) — owner charging-app: Anna \(zastępca: Marek\); a &lt;b&gt;/);
+    const plain = parseDigest(digest());
+    assert.ok(typeof plain === 'object');
+    assert.doesNotMatch(digestText(plain, 'Europe/Warsaw'), /owner/);
+  });
+
+  it('TN-03: owners and "in your services" are checked like the rest of the digest', () => {
+    const owners = (o: unknown) => parseDigest(digest({ waiting: { total: 1, items: [{ item: 'e', summary: 's', stage: 'new', due: '2026-11-30', owners: o }] } }));
+    assert.match(String(owners(['a', 'b', 'c', 'd'])), /owners/);
+    assert.match(String(owners([''])), /owners/);
+    assert.match(String(owners('Anna')), /owners/);
+    const informed = (row: Record<string, unknown>) => String(parseDigest(digest({ in_your_services: [informedRow(row)] })));
+    assert.match(informed({ state: 'maybe' }), /in_your_services/);
+    assert.match(informed({ role: 'approver' }), /in_your_services/);
+    assert.match(informed({ url: 'http://x.example/inbox?t=secret' }), /in_your_services/, 'never the console token');
+    assert.match(String(parseDigest(digest({ in_your_services: Array.from({ length: 11 }, () => informedRow()) }))), /at most 10/);
+    const d = parseDigest(digest());
+    assert.ok(typeof d === 'object' && d.inYourServices.length === 0, 'older pdi without the section still works');
+  });
+});

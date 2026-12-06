@@ -8,6 +8,10 @@
  * - `POST /pdi/escalated` ("Escalate", DI Team T7): the person a decision was escalated to gets a direct message — it is
  *   now theirs to decide, why, by when.
  * Not contract events: an API between pdi and this service, like `gate.waiting`.
+ *
+ * N5 (three levels, operating model §6): "you decide" and "you are asked" come at once (`/pdi/waiting`, `/pdi/asked`,
+ * `/pdi/escalated`); "you are informed" only ever comes in the digest (`in_your_services`: changes of the services a
+ * person owns or deputises for in the suite's service catalog, AN4). The approver's rows may name the owners.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -37,6 +41,21 @@ export interface DigestWaiting {
   change?: string;
   gate?: string;
   url?: string;
+  /** AN4: the owners of the change's services, as pdi words them ("charging-app: Anna (zastępca: Marek)"). */
+  owners?: string[];
+}
+
+/** N5 "informed": a change in a service the person owns or deputises for; for information, nothing to do. */
+export interface DigestInformed {
+  item: string;
+  summary: string;
+  change: string;
+  state: 'waiting' | 'decided';
+  service: string;
+  role: 'owner' | 'deputy';
+  gate?: string;
+  outcome?: string;
+  url?: string;
 }
 
 export interface Digest {
@@ -47,6 +66,7 @@ export interface Digest {
   withTeam: { item: string; summary: string; answered: number; asked: number; closesAt: string }[];
   askedOfYou: { item: string; summary: string; askedBy: string; closesAt: string; url?: string }[];
   escalatedToYou: { item: string; summary: string; by: string; due: string; url?: string }[];
+  inYourServices: DigestInformed[];
   toDiscuss: { count: number; url?: string };
   unreachable: string[];
 }
@@ -136,6 +156,8 @@ export function parseDigest(body: unknown): Digest | string {
   for (const i of w.items) {
     if (!isObj(i) || !text(i, 'item', 128) || !text(i, 'summary', 300) || !text(i, 'stage', 20) || typeof i.due !== 'string' || !DAY.test(i.due)) return 'waiting.items: item, summary, stage and due';
     if (!opt(i, 'change', 40) || !opt(i, 'gate', 120) || !goodUrl(i.url)) return 'waiting.items: change, gate or url';
+    const owners = i.owners;
+    if (owners !== undefined && (!Array.isArray(owners) || owners.length > 3 || !owners.every((o) => typeof o === 'string' && o.trim().length > 0 && o.length <= 200))) return 'waiting.items: owners, at most 3 names';
     waiting.push({
       item: i.item as string,
       summary: i.summary as string,
@@ -144,6 +166,7 @@ export function parseDigest(body: unknown): Digest | string {
       ...(i.change !== undefined && { change: i.change as string }),
       ...(i.gate !== undefined && { gate: i.gate as string }),
       ...(i.url !== undefined && { url: i.url as string }),
+      ...(owners !== undefined && { owners: owners as string[] }),
     });
   }
 
@@ -162,6 +185,14 @@ export function parseDigest(body: unknown): Digest | string {
   if (!Array.isArray(escalatedRaw) || escalatedRaw.length > MAX_ITEMS || !escalatedRaw.every(isObj)) return `escalated_to_you: at most ${MAX_ITEMS} entries`;
   const escalated = escalatedRaw as Obj[];
   if (!escalated.every((e) => text(e, 'item', 128) && text(e, 'summary', 300) && text(e, 'by', 80) && typeof e.due === 'string' && DAY.test(e.due) && goodUrl(e.url))) return 'escalated_to_you: item, summary, by, due, url';
+  const informedRaw = body.in_your_services ?? [];
+  if (!Array.isArray(informedRaw) || informedRaw.length > MAX_ITEMS || !informedRaw.every(isObj)) return `in_your_services: at most ${MAX_ITEMS} entries`;
+  const informed = informedRaw as Obj[];
+  const informedOk = (f: Obj) =>
+    text(f, 'item', 128) && text(f, 'summary', 300) && text(f, 'change', 40) && text(f, 'service', 64) &&
+    (f.state === 'waiting' || f.state === 'decided') && (f.role === 'owner' || f.role === 'deputy') &&
+    opt(f, 'gate', 120) && opt(f, 'outcome', 40) && goodUrl(f.url);
+  if (!informed.every(informedOk)) return 'in_your_services: item, summary, change, state, service, role, gate?, outcome?, url?';
   const discuss = body.to_discuss;
   if (!isObj(discuss) || !count(discuss.count) || !goodUrl(discuss.url)) return 'to_discuss: { count, url? }';
   const unreachable = body.unreachable ?? [];
@@ -175,13 +206,24 @@ export function parseDigest(body: unknown): Digest | string {
     withTeam: team.map((t) => ({ item: t.item as string, summary: t.summary as string, answered: t.answered as number, asked: t.asked as number, closesAt: t.closes_at as string })),
     askedOfYou: mine.map((a) => ({ item: a.item as string, summary: a.summary as string, askedBy: a.asked_by as string, closesAt: a.closes_at as string, ...(a.url !== undefined && { url: a.url as string }) })),
     escalatedToYou: escalated.map((e) => ({ item: e.item as string, summary: e.summary as string, by: e.by as string, due: e.due as string, ...(e.url !== undefined && { url: e.url as string }) })),
+    inYourServices: informed.map((f) => ({
+      item: f.item as string,
+      summary: f.summary as string,
+      change: f.change as string,
+      state: f.state as DigestInformed['state'],
+      service: f.service as string,
+      role: f.role as DigestInformed['role'],
+      ...(f.gate !== undefined && { gate: f.gate as string }),
+      ...(f.outcome !== undefined && { outcome: f.outcome as string }),
+      ...(f.url !== undefined && { url: f.url as string }),
+    })),
     toDiscuss: { count: discuss.count as number, ...(discuss.url !== undefined && { url: discuss.url as string }) },
     unreachable: unreachable as string[],
   };
 }
 
 /** Nothing to say: no message at all (a digest that says "nothing" is noise). */
-export const digestEmpty = (d: Digest) => d.waiting.total === 0 && d.withTeam.length === 0 && d.askedOfYou.length === 0 && d.escalatedToYou.length === 0 && d.toDiscuss.count === 0;
+export const digestEmpty = (d: Digest) => d.waiting.total === 0 && d.withTeam.length === 0 && d.askedOfYou.length === 0 && d.escalatedToYou.length === 0 && d.inYourServices.length === 0 && d.toDiscuss.count === 0;
 
 /** Slack mrkdwn: escape the three characters Slack treats as control characters. */
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -223,7 +265,8 @@ export function digestText(d: Digest, timeZone: string): string {
     for (const w of d.waiting.items) {
       const head = [STAGE[w.stage], where(w.change, w.gate)].filter(Boolean).join(' — ');
       const due = ['new', 'reminder'].includes(w.stage) ? `due ${w.due}` : w.stage === 'due_today' ? 'due today' : `was due ${w.due}`;
-      lines.push(`• ${head ? `${esc(head)}: ` : ''}${esc(w.summary)} (${due})${link(w.url, 'Decide')}`);
+      const owners = w.owners?.length ? ` — owner ${esc(w.owners.join('; '))}` : '';
+      lines.push(`• ${head ? `${esc(head)}: ` : ''}${esc(w.summary)} (${due})${owners}${link(w.url, 'Decide')}`);
     }
     const more = d.waiting.total - d.waiting.items.length;
     if (more > 0) lines.push(`…and ${more} more`);
@@ -239,6 +282,14 @@ export function digestText(d: Digest, timeZone: string): string {
   if (d.withTeam.length > 0) {
     lines.push('', `*With the team (${d.withTeam.length})*`);
     for (const t of d.withTeam) lines.push(`• ${esc(t.summary)}: ${t.answered} of ${t.asked} answered, closes ${localWhen(t.closesAt, timeZone)}`);
+  }
+  if (d.inYourServices.length > 0) {
+    lines.push('', `*In your services (${d.inYourServices.length})* — for your information, nothing to do`);
+    for (const f of d.inYourServices) {
+      const state = f.state === 'waiting' ? 'waiting for a decision' : `decided${f.outcome ? `: ${f.outcome}` : ''}`;
+      const role = f.role === 'deputy' ? ' (you deputise)' : '';
+      lines.push(`• ${esc(f.service)}${role} — ${esc(where(f.change, f.gate))}: ${esc(f.summary)} (${esc(state)})${link(f.url, 'Open')}`);
+    }
   }
   if (d.toDiscuss.count > 0) lines.push('', `*To discuss: ${d.toDiscuss.count}*${link(d.toDiscuss.url, 'Open the agenda')}`);
   if (d.unreachable.length > 0) lines.push('', `Not reachable in Slack: ${esc(d.unreachable.join(', '))}`);

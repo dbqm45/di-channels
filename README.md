@@ -75,6 +75,13 @@ wstrzymana” (2 × termin) i „lista do przeglądu” (4 × termin).
   eskalowano sprawę, dostaje wiadomość prywatną: kto przekazał decyzję, o co chodzi, dlaczego, do kiedy i link „Decide in
   DI Decision”. W jej dziennym skrócie jest sekcja „Escalated to you” (`escalated_to_you`), dopóki nie zdecyduje.
 
+**Trzy poziomy powiadomień (N5, operating model pdi §6).** *Decydujesz* i *jesteś pytany* przychodzą od razu
+(`/pdi/waiting`, `/pdi/escalated`, `/pdi/asked`). *Informowany* przychodzi tylko w dziennym skrócie, nigdy osobną
+wiadomością: sekcja „In your services” (`in_your_services`) dla właściciela i zastępcy usługi z katalogu usług suity
+(AN4) — zmiany ich usług, które czekają na bramce albo dostały decyzję w ostatniej dobie, „for your information,
+nothing to do”. Wiersze zatwierdzającego mogą nazywać właścicieli usług zmiany (`owners`). Kogo informować, liczy
+pdi; ta usługa tylko formułuje wiadomość.
+
 Te wiadomości mają ten sam podpis co `gate.waiting` i te same godziny ciszy. Wiadomości do osób (nie do
 zatwierdzającego) działają tylko z połączeniem z suitą (sekcja 7 `slack-setup.md`).
 
