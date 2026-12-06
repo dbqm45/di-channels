@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.2] - 2026-12-06
+
+### Added
+
+- **slack:** add the Report a problem shortcut for DI Decision (#18)
+
 ## [0.1.1] - 2026-12-01
 
 ### Added
