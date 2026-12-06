@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.6] - 2026-12-06
+
+### Fixed
+
+- **slack:** stop Slack text from faking the prompt's tags (#22)
+
 ## [0.1.5] - 2026-12-06
 
 ### Added
