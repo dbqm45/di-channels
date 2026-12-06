@@ -100,22 +100,21 @@ export interface SuggestionRef {
   at?: { channel: string; ts: string };
 }
 
-/** The private message for the author: what the model understood, and the buttons (the data rides in the button). */
-export function suggestionBlocks(ref: SuggestionRef) {
-  const value = JSON.stringify(ref);
+/** The private message: what the model understood, and one button per thing it found (the data rides in the button). */
+export function suggestionBlocks(ref: SuggestionRef, summary?: string) {
   const plain = (t: string) => t.replace(/[*_~`<>&]/g, '');
-  const text = ref.decision
-    ? `This looks like a decision: *${plain(ref.decision.statement.slice(0, 200))}*\nSave it to DI Decision? You can edit everything first.`
-    : `This looks like a problem: *${plain(ref.candidate?.title ?? '')}*\nReport it to DI Decision? You can edit everything first.`;
+  const lines: string[] = [];
+  if (summary) lines.push(`*Summary:* ${plain(summary)}`);
+  if (ref.decision) lines.push(`${summary ? 'Decision' : 'This looks like a decision'}: *${plain(ref.decision.statement.slice(0, 200))}*`);
+  if (ref.candidate) lines.push(`${summary ? 'Problem' : 'This looks like a problem'}: *${plain(ref.candidate.title)}*`);
+  if (!summary) lines.push(ref.decision ? 'Save it to DI Decision? You can edit everything first.' : 'Report it to DI Decision? You can edit everything first.');
+  const buttons: unknown[] = [];
+  if (ref.decision) buttons.push({ type: 'button', style: 'primary', action_id: SUGGEST_DECISION_ACTION, text: { type: 'plain_text', text: 'Save decision' }, value: JSON.stringify({ link: ref.link, decision: ref.decision, at: ref.at }) });
+  if (ref.candidate) buttons.push({ type: 'button', ...(ref.decision ? {} : { style: 'primary' }), action_id: SUGGEST_REPORT_ACTION, text: { type: 'plain_text', text: 'Report it' }, value: JSON.stringify({ link: ref.link, candidate: ref.candidate }) });
+  buttons.push({ type: 'button', action_id: SUGGEST_DISMISS_ACTION, text: { type: 'plain_text', text: summary ? 'Close' : 'Not now' }, value: '-' });
   return [
-    { type: 'section', text: { type: 'mrkdwn', text } },
-    {
-      type: 'actions',
-      elements: [
-        { type: 'button', style: 'primary', action_id: ref.decision ? SUGGEST_DECISION_ACTION : SUGGEST_REPORT_ACTION, text: { type: 'plain_text', text: ref.decision ? 'Save decision' : 'Report it' }, value },
-        { type: 'button', action_id: SUGGEST_DISMISS_ACTION, text: { type: 'plain_text', text: 'Not now' }, value: '-' },
-      ],
-    },
+    { type: 'section', text: { type: 'mrkdwn', text: lines.join('\n') } },
+    { type: 'actions', elements: buttons },
   ];
 }
 

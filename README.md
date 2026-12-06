@@ -41,7 +41,15 @@ ustalono (nie że coś rozważamy). Autor dostaje „Save decision / Not now”;
 typ `slack.thread_decision`, pochodzenie `di-channels` z linkiem do wątku): decydującym jest osoba, która nacisnęła
 *Save*, `drafted_by` = `ai`, a `draft_edited` mówi, czy poprawiła tekst modelu. Bez AI działa skrót wiadomości
 „Save a decision” (okno puste). Powtórka tego samego okna to ta sama decyzja. Na razie ocena dotyczy jednej
-wiadomości; podsumowanie całego wątku wymagałoby czytania odpowiedzi (`conversations.replies`) i jest osobnym krokiem.
+wiadomości.
+
+**Podsumowanie wątku.** Skrót wiadomości „Summarize thread” (na dowolnej wiadomości wątku) czyta cały wątek
+(`conversations.replies`, do 40 wiadomości; aplikacja musi być na kanale) i odpowiada **prywatnie, tylko osobie, która
+kliknęła**: 2–4 zdania podsumowania oraz przyciski „Save decision” (gdy wątek stwierdza decyzję) i „Report it” (gdy
+opisuje problem), z polami wypełnionymi do poprawienia. Zapis dalej wymaga zatwierdzenia okna. To akcja
+wywołana przez człowieka, więc działa na każdym kanale z aplikacją, nie tylko z `DI_CHANNELS_WATCH`; wymaga
+`ANTHROPIC_API_KEY`. Do modelu idzie tekst wątku (bez wiadomości botów, autorzy tylko jako identyfikatory), nic nie
+jest logowane ani przechowywane.
 
 **„Czeka na Ciebie” z DI Decision** (krok 17): pdi wysyła nową pozycję skrzynki (bramka, PR, triaż, ocena skutku) na
 podpisany `POST /pdi/waiting`; zatwierdzający dostaje prywatną wiadomość z terminem z operating modelu (OM1). W godzinach

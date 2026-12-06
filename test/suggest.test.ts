@@ -168,7 +168,7 @@ describe('the buttons', () => {
   it('refuses button data this app did not write', () => {
     assert.equal(parseSuggestion('{"link":"http://x","candidate":{}}'), null);
     assert.equal(parseSuggestion('nope'), null);
-    assert.deepEqual(parseSuggestion(suggestionBlocks(ref)[1]!.elements![0]!.value), ref);
+    assert.deepEqual(parseSuggestion((suggestionBlocks(ref)[1] as any).elements[0].value), ref);
   });
 });
 
