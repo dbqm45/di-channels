@@ -7,11 +7,24 @@ akcja — **„dodaj pytanie do historyjki”** dla DI Definition (ci_for_sdlc, 
   i treścią do poprawienia; po wysłaniu pokazuje wynik i link do historyjki. Link do wiadomości w Slacku trafia
   przy pytaniu.
 - **Komenda** `/di-question PAY-123 treść pytania`: odpowiedź widzi tylko pytający.
+- **Skrót wiadomości** „Report a problem”: okno z polami *tytuł*, *kto ma problem*, *czego nie może zrobić*, *jaki to
+  ma skutek* i opcjonalnie *obejście*. Pola wypełnia człowiek — nic nie jest zgadywane z rozmowy ani z modelu. Link do
+  wiadomości idzie jako źródło, zgłaszającym jest osoba, która kliknęła (osoba suity z di-identity, a bez niej
+  `slack:<zespół>/<użytkownik>`). Po wysłaniu okno pokazuje numer PRB.
 
 Pytanie trafia do DI Definition przez podpisany `POST /api/webhooks/channels` (opis: ci_for_sdlc
 `docs/CHANNELS.md`). Do czasu usługi tożsamości suity (krok 14) autorem jest nazwa ze Slacka; identyfikator
 użytkownika Slacka idzie razem z pytaniem, żeby później powiązać go z kontem suity. Ponowne wysłanie tego samego
 zdarzenia nie dodaje pytania drugi raz.
+
+**„Report a problem” → DI Decision.** Okno wysyła do pdi podpisane zdarzenie `problem.reported` (kontrakt 0.31.0,
+`POST <PDI_URL>/events/di-channels`, nagłówki `X-PDI-*`, HMAC jak w pozostałych zdarzeniach suity). pdi zapisuje
+zgłoszenie PRB w statusie `new` z kanałem `slack` i odpowiada numerem. Kształt zdarzenia należy do kontraktu
+([`contract/`](contract/) to przypięta kopia `dbqm45/di-contract`, nigdy nie edytowana tutaj; `npm run contract:check`
+porównuje ją z tagiem, a `test/report.test.ts` sprawdza, że wysyłane zdarzenie jej odpowiada).
+Niezawodność: id zdarzenia pochodzi z okna Slacka, więc ponowne naciśnięcie *Report* po przerwie nie dodaje drugiego
+zgłoszenia, a gdy pdi nie odpowiada, okno zostaje otwarte z jasnym komunikatem. W logu nie ma treści zgłoszenia.
+Bez `PDI_URL` skrót tylko informuje, że zgłaszanie nie jest skonfigurowane.
 
 **„Czeka na Ciebie” z DI Decision** (krok 17): pdi wysyła nową pozycję skrzynki (bramka, PR, triaż, ocena skutku) na
 podpisany `POST /pdi/waiting`; zatwierdzający dostaje prywatną wiadomość z terminem z operating modelu (OM1). W godzinach
@@ -59,6 +72,8 @@ npm start
 | `DI_DEFINITION_URL` | adres DI Definition (https; http tylko dla localhost) |
 | `CI_CHANNELS_SIGNING_SECRET` | ten sam sekret co w DI Definition |
 | `DI_CHANNELS_WORKSPACES` | opcjonalnie: `KANAŁ=przestrzeń,…` (np. `C0123ABCD=mobile`); reszta kanałów → przestrzeń domyślna |
+| `PDI_URL` | „Report a problem”: adres pdi (https; http tylko dla localhost); razem z `PDI_DI_CHANNELS_SIGNING_SECRET` |
+| `PDI_DI_CHANNELS_SIGNING_SECRET` | „Report a problem”: sekret nadawcy `di-channels` w pdi (`PDI_DI_CHANNELS_SIGNING_SECRET` po stronie pdi); to inny sekret niż `PDI_CHANNELS_SIGNING_SECRET` (ten podpisuje wiadomości z pdi do Channels) |
 | `PDI_CHANNELS_SIGNING_SECRET` | „czeka na Ciebie”: ten sam sekret co w pdi; razem z `DI_CHANNELS_APPROVER` |
 | `DI_CHANNELS_APPROVER` | identyfikator zatwierdzającego w Slacku (`U…`; profil → ⋮ → Copy member ID) |
 | `DI_CHANNELS_TIMEZONE` | strefa godzin ciszy; domyślnie `Europe/Warsaw` |

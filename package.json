@@ -13,7 +13,9 @@
     "typecheck": "tsc --noEmit",
     "lint:commit": "node scripts/check-commit-message.ts",
     "release": "node scripts/release.ts",
-    "hooks:install": "git config core.hooksPath .githooks"
+    "hooks:install": "git config core.hooksPath .githooks",
+    "contract:sync": "node tools/sync-contract.ts sync",
+    "contract:check": "node tools/sync-contract.ts check"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

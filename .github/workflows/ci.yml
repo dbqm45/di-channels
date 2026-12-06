@@ -36,6 +36,9 @@ jobs:
         run: npm run typecheck
       - if: github.event.action != 'edited'
         run: npm test
+      - name: contract/ is the pinned copy of dbqm45/di-contract
+        if: github.event.action != 'edited'
+        run: npm run contract:check
       - name: Image builds
         if: github.event.action != 'edited'
         run: docker build -q -t di-channels:ci .
