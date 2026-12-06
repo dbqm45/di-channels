@@ -3,7 +3,9 @@ import { deliverAt, parseWaiting, pdiSignatureProblem, waitingText, type Waiting
 import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from './suite.ts';
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
 import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
-import { SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeProblem, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
+import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, type DecisionState } from './decision.ts';
+import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
+import { sendDecision } from './report.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
@@ -165,7 +167,7 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   if (req.headers['x-slack-retry-num'] || !cfg.suggest || !cfg.pdi || e.type !== 'event_callback' || otherTeam(cfg, e.team_id)) return ok();
   const m = e.event;
   if (m?.type !== 'message' || m.subtype || m.bot_id || !m.user || !m.text || !m.channel || !m.ts) return ok();
-  if (!cfg.suggest.watch.includes(m.channel) || !looksLikeProblem(m.text)) return ok();
+  if (!cfg.suggest.watch.includes(m.channel) || !looksLikeCandidate(m.text)) return ok();
   const key = `suggest:${m.channel}:${m.ts}`;
   if (deps.seen?.has(key)) return ok();
   deps.seen?.add(key);
@@ -173,10 +175,11 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   const threadTs = m.thread_ts ?? ts;
   const link = `https://slack.com/app_redirect?team=${encodeURIComponent(e.team_id ?? '')}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(ts)}`;
   deps.defer(
-    classify({ ...cfg.suggest.classifier, fetch: deps.fetch }, text).then(async (candidate) => {
-      if (!candidate) return deps.log('suggestion: not a problem, or the model did not answer');
-      const sent = await slackApi(deps, cfg.slackBotToken, 'chat.postEphemeral', { channel, user, thread_ts: threadTs, text: 'This looks like a problem. Report it to DI Decision?', blocks: suggestionBlocks({ link, candidate }) });
-      deps.log(sent.ok ? 'suggestion: shown to the author' : `suggestion: Slack refused it: ${sent.error ?? 'unknown'}`);
+    classify({ ...cfg.suggest.classifier, fetch: deps.fetch }, text).then(async (found) => {
+      if (!found) return deps.log('suggestion: nothing to suggest, or the model did not answer');
+      const ref = found.kind === 'decision' ? { link, decision: { statement: found.statement, why: found.why }, at: { channel, ts } } : { link, candidate: { title: found.title, who: found.who, cannot: found.cannot, impact: found.impact } };
+      const sent = await slackApi(deps, cfg.slackBotToken, 'chat.postEphemeral', { channel, user, thread_ts: threadTs, text: found.kind === 'decision' ? 'This looks like a decision. Save it to DI Decision?' : 'This looks like a problem. Report it to DI Decision?', blocks: suggestionBlocks(ref) });
+      deps.log(sent.ok ? `suggestion (${found.kind}): shown to the author` : `suggestion: Slack refused it: ${sent.error ?? 'unknown'}`);
     }),
   );
   return ok();
@@ -220,13 +223,14 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
 
   // A button under a private suggestion: open the same window prefilled, or take the suggestion away.
   if (p.type === 'block_actions') {
-    const action = p.actions?.find((x) => x.action_id === SUGGEST_REPORT_ACTION || x.action_id === SUGGEST_DISMISS_ACTION);
+    const action = p.actions?.find((x) => x.action_id === SUGGEST_REPORT_ACTION || x.action_id === SUGGEST_DECISION_ACTION || x.action_id === SUGGEST_DISMISS_ACTION);
     if (action?.action_id === SUGGEST_DISMISS_ACTION && RESPONSE_URL.test(p.response_url ?? '')) {
       await deps.fetch(p.response_url!, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ delete_original: true }) }).catch(() => undefined);
     }
-    if (action?.action_id === SUGGEST_REPORT_ACTION) {
+    if (action?.action_id === SUGGEST_REPORT_ACTION || action?.action_id === SUGGEST_DECISION_ACTION) {
       const ref = parseSuggestion(action.value);
-      const view = ref && cfg.pdi ? reportModal({ team: p.team?.id ?? '', link: ref.link }, ref.candidate) : undefined;
+      const team = p.team?.id ?? '';
+      const view = !ref || !cfg.pdi ? undefined : ref.decision && ref.at ? decisionModal({ team, channel: ref.at.channel, ts: ref.at.ts, link: ref.link, draft: ref.decision }) : ref.candidate ? reportModal({ team, link: ref.link }, ref.candidate) : undefined;
       if (view) {
         const answer = await slackApi(deps, cfg.slackBotToken, 'views.open', { trigger_id: p.trigger_id, view });
         if (!answer.ok) deps.log(`views.open failed: ${answer.error ?? 'no answer'}`);
@@ -236,6 +240,42 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
       }
     }
     return ok();
+  }
+
+  // Message shortcut "Save a decision": the person types what was decided; nothing comes from a model.
+  if (p.type === 'message_action' && p.callback_id === RECORD_DECISION_CALLBACK) {
+    const team = p.team?.id ?? '';
+    const channel = p.channel?.id ?? '';
+    const ts = p.message?.ts ?? '';
+    const link = messageLink(p.team?.domain, channel, ts) ?? `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(ts)}`;
+    const view = cfg.pdi
+      ? decisionModal({ team, channel, ts, link })
+      : { type: 'modal', title: { type: 'plain_text', text: 'Save a decision' }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Saving decisions is not set up for this workspace yet. Ask the person who installed DI Suite.' } }] };
+    const answer = await slackApi(deps, cfg.slackBotToken, 'views.open', { trigger_id: p.trigger_id, view });
+    if (!answer.ok) deps.log(`views.open failed: ${answer.error ?? 'no answer'}`);
+    return ok();
+  }
+
+  // The decision window sent: DI Decision records it within Slack's time limit; the same window twice is one decision.
+  if (p.type === 'view_submission' && p.view?.callback_id === DECISION_MODAL) {
+    if (!cfg.pdi) return ok({ response_action: 'errors', errors: { statement: 'Saving decisions is not set up for this workspace' } });
+    const parsed = parseDecision(p.view.state?.values ?? {});
+    if ('errors' in parsed) return ok({ response_action: 'errors', errors: parsed.errors });
+    let state: DecisionState | undefined;
+    try {
+      state = JSON.parse(p.view.private_metadata ?? '{}') as DecisionState;
+    } catch {
+      /* refused below */
+    }
+    if (!state?.link || !state.channel || !state.ts) return ok({ response_action: 'errors', errors: { statement: 'The message link is missing — close this window and start again from the message' } });
+    state = { ...state, team: state.team || (p.team?.id ?? '') };
+    const user = p.user?.id ?? '';
+    const author = await authorOf(user, p.user?.name || p.user?.username || user, deps.suitePerson && within(deps.suitePerson, MODAL_SUITE_MS));
+    const event = decisionEvent({ windowId: p.view.id ?? `${user}-${deps.now().getTime()}`, occurredAt: deps.now(), decision: parsed.decision, state, decidedBy: author.name, ...(author.suite_id && { decidedById: author.suite_id }) });
+    const r = await sendDecision({ ...cfg.pdi, fetch: deps.fetch, timeoutMs: cfg.modalTimeoutMs ?? 2500 }, event);
+    deps.log(`decision from the window: ${r.ok ? (r.duplicate ? 'already saved' : 'saved') : r.reason === 'rejected' ? 'rejected by DI Decision' : 'DI Decision did not answer'}`);
+    if (!r.ok) return ok({ response_action: 'errors', errors: { statement: decisionText(r) } });
+    return ok({ response_action: 'update', view: { type: 'modal', title: { type: 'plain_text', text: 'Save a decision' }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: decisionText(r) } }] } });
   }
 
   // Message shortcut "Report a problem": a window the person fills in (who, what they cannot do, the effect).

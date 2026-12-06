@@ -205,6 +205,10 @@ zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from th
 4. Test: na obserwowanym kanale napisz np. „Klienci nie mogą dokończyć zamówienia, płatność wywala błąd”. Tylko Ty
    zobaczysz w wątku „This looks like a problem…”; **Report it** otwiera okno z wypełnionymi polami.
 
+5. Decyzje: napisz na obserwowanym kanale np. „Ustaliliśmy, że karty wygasające w tym miesiącu przyjmujemy do końca miesiąca”.
+   Zobaczysz „This looks like a decision… Save decision”; okno zapisuje decyzję w pdi (musi mieć kontrakt 0.32.0 i wersję
+   przyjmującą `decision.recorded` od `di-channels`). Skrót **⋮ → Save a decision** działa bez AI (wymaga tylko §9).
+
 Do modelu idzie tekst jednej wiadomości z obserwowanego kanału; powiedz o tym zespołowi przed włączeniem.
 
 ## Gdy coś nie działa

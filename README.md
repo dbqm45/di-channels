@@ -33,7 +33,15 @@ wiadomość i podpowiada pola. Prywatnie, tylko autorowi wiadomości, pojawia si
 otwiera to samo okno „Report a problem” z wypełnionymi polami do poprawienia. **Nic nie jest zapisywane bez
 kliknięcia człowieka** i bez jego zatwierdzenia okna. Do modelu trafia tylko tekst jednej wiadomości z kanału
 na liście; treść nie jest logowana ani przechowywana. Ta sama wiadomość jest oceniana raz (po restarcie może
-jeszcze raz). Etap 2: decyzje i podsumowania rozmów.
+jeszcze raz).
+
+**Decyzje (etap 2).** Ten sam filtr i ten sam model rozpoznają też wiadomość, która mówi, że coś *zdecydowano* lub
+ustalono (nie że coś rozważamy). Autor dostaje „Save decision / Not now”; „Save decision” otwiera okno z polami
+*co zdecydowano* i *dlaczego* wypełnionymi do poprawienia. Zapis to `decision.recorded` do pdi (kontrakt 0.32.0,
+typ `slack.thread_decision`, pochodzenie `di-channels` z linkiem do wątku): decydującym jest osoba, która nacisnęła
+*Save*, `drafted_by` = `ai`, a `draft_edited` mówi, czy poprawiła tekst modelu. Bez AI działa skrót wiadomości
+„Save a decision” (okno puste). Powtórka tego samego okna to ta sama decyzja. Na razie ocena dotyczy jednej
+wiadomości; podsumowanie całego wątku wymagałoby czytania odpowiedzi (`conversations.replies`) i jest osobnym krokiem.
 
 **„Czeka na Ciebie” z DI Decision** (krok 17): pdi wysyła nową pozycję skrzynki (bramka, PR, triaż, ocena skutku) na
 podpisany `POST /pdi/waiting`; zatwierdzający dostaje prywatną wiadomość z terminem z operating modelu (OM1). W godzinach
