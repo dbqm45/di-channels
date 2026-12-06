@@ -33,7 +33,9 @@ wiadomość i podpowiada pola. Prywatnie, tylko autorowi wiadomości, pojawia si
 otwiera to samo okno „Report a problem” z wypełnionymi polami do poprawienia. **Nic nie jest zapisywane bez
 kliknięcia człowieka** i bez jego zatwierdzenia okna. Do modelu trafia tylko tekst jednej wiadomości z kanału
 na liście; treść nie jest logowana ani przechowywana. Ta sama wiadomość jest oceniana raz (po restarcie może
-jeszcze raz).
+jeszcze raz). Tekst ze Slacka jest w prompcie danymi (AN5): aplikacja owija go we własne znaczniki i rozbraja
+znacznik `<message>` albo `<thread>` wpisany w treść, więc wiadomość nie zamknie ramki ani nie podszyje się pod inną
+osobę w wątku ([procedura incydentu AI](https://github.com/dbqm45/pdi/blob/main/docs/procedura-incydentu-ai.md)).
 
 **Decyzje (etap 2).** Ten sam filtr i ten sam model rozpoznają też wiadomość, która mówi, że coś *zdecydowano* lub
 ustalono (nie że coś rozważamy). Autor dostaje „Save decision / Not now”; „Save decision” otwiera okno z polami
