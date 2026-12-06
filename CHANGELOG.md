@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.7] - 2026-12-06
+
+### Added
+
+- show service owners and the informed level in the digest (#23)
+
 ## [0.1.6] - 2026-12-06
 
 ### Fixed
