@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.3] - 2026-12-06
+
+### Added
+
+- **slack:** suggest reporting a problem seen in watched channels (#19)
+
 ## [0.1.2] - 2026-12-06
 
 ### Added
