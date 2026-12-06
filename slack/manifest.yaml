@@ -12,6 +12,10 @@ features:
       type: message
       callback_id: di_add_question
       description: Adds this message as a question on a story in DI Definition
+    - name: Save a decision
+      type: message
+      callback_id: di_record_decision
+      description: Opens a window to save a decision stated in this message; the link to it goes with the decision
     - name: Report a problem
       type: message
       callback_id: di_report_problem

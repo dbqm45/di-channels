@@ -19,7 +19,7 @@ const cfg: Config = {
   suggest: { watch: ['C0WATCH'], classifier: { apiKey: 'sk-test', model: 'claude-haiku-5-5' } },
 };
 const modelSays = (obj: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(obj) }] });
-const PROBLEM = modelSays({ problem: true, title: 'Checkout fails with an expiring card', who: 'Customers', cannot: 'Finish the order', impact: 'Lost orders' });
+const PROBLEM = modelSays({ kind: 'problem', title: 'Checkout fails with an expiring card', who: 'Customers', cannot: 'Finish the order', impact: 'Lost orders' });
 
 interface Sent { url: string; body: string }
 function world(model: { status: number; body: unknown } | 'down' = { status: 200, body: PROBLEM }) {
@@ -54,14 +54,18 @@ describe('the gate', () => {
 describe('the classifier', () => {
   const link = (body: unknown, status = 200) => ({ apiKey: 'k', model: 'm', fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch });
   it('returns the fields, trimmed, with defaults for what the message did not say', async () => {
-    const c = await classify(link(modelSays({ problem: true, title: ' T ', cannot: 'C' })), TEXT);
-    assert.deepEqual(c, { title: 'T', who: 'Unknown', cannot: 'C', impact: 'Not stated' });
+    const c = await classify(link(modelSays({ kind: 'problem', title: ' T ', cannot: 'C' })), TEXT);
+    assert.deepEqual(c, { kind: 'problem', title: 'T', who: 'Unknown', cannot: 'C', impact: 'Not stated' });
+  });
+  it('reads a decision, with the reason defaulted when the message gives none', async () => {
+    assert.deepEqual(await classify(link(modelSays({ kind: 'decision', statement: ' Go with Postgres ' })), TEXT), { kind: 'decision', statement: 'Go with Postgres', why: 'Not stated' });
+    assert.equal(await classify(link(modelSays({ kind: 'decision', why: 'x' })), TEXT), null);
   });
   it('says nothing for "not a problem", a bad answer, an error status or no title', async () => {
-    assert.equal(await classify(link(modelSays({ problem: false })), TEXT), null);
+    assert.equal(await classify(link(modelSays({ kind: 'none' })), TEXT), null);
     assert.equal(await classify(link({ content: [{ type: 'text', text: 'sure!' }] }), TEXT), null);
     assert.equal(await classify(link({}, 500), TEXT), null);
-    assert.equal(await classify(link(modelSays({ problem: true, cannot: 'C' })), TEXT), null);
+    assert.equal(await classify(link(modelSays({ kind: 'problem', cannot: 'C' })), TEXT), null);
   });
   it('sends the message as data inside tags, to the fixed address, with the key in a header', async () => {
     let seen: { url: string; headers: Record<string, string>; body: string } | undefined;
@@ -121,7 +125,7 @@ describe('a message in a watched channel', () => {
   });
 
   it('shows nothing when the model says it is not a problem or is down', async () => {
-    for (const model of [{ status: 200, body: modelSays({ problem: false }) }, 'down' as const]) {
+    for (const model of [{ status: 200, body: modelSays({ kind: 'none' }) }, 'down' as const]) {
       const w = world(model);
       await post(w, message());
       await w.settle();

@@ -8,7 +8,7 @@ import { createHmac } from 'node:crypto';
  * The person writes the description; nothing is guessed from the conversation. The link to the message is the source.
  */
 /** The contract version the event is built for; `test/report.test.ts` keeps it equal to the pinned `contract/`. */
-export const CONTRACT_VERSION = '0.31.0';
+export const CONTRACT_VERSION = '0.32.0';
 export const REPORT_PROBLEM_CALLBACK = 'di_report_problem';
 export const REPORT_MODAL = 'di_report_modal';
 
@@ -105,25 +105,36 @@ export function reportEvent(args: { windowId: string; occurredAt: Date; report: 
   };
 }
 
-/** Sends the signed event to `POST <pdi>/events/di-channels`; pdi answers with the PRB number (202 new, 200 repeat). */
-export async function sendReport(link: PdiLink, event: ReturnType<typeof reportEvent>): Promise<ReportResult> {
+/** Sends a signed event to `POST <pdi>/events/di-channels`; pdi answers 202 (new) or 200 (recorded, or a repeat). */
+export async function postEvent(link: PdiLink, event: { type: string }): Promise<{ status: number; json: { problem?: string; decision?: string; status?: string; error?: string } } | null> {
   const body = JSON.stringify(event);
   const ts = String(Math.floor((link.clock ?? (() => new Date()))().getTime() / 1000));
-  let res: Response;
   try {
-    res = await (link.fetch ?? fetch)(`${link.url.replace(/\/+$/, '')}/events/di-channels`, {
+    const res = await (link.fetch ?? fetch)(`${link.url.replace(/\/+$/, '')}/events/di-channels`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-pdi-timestamp': ts, 'x-pdi-event': event.type, 'x-pdi-signature': pdiSignature(link.secret, ts, body) },
       body,
       redirect: 'manual',
       signal: AbortSignal.timeout(link.timeoutMs ?? 10_000),
     });
+    return { status: res.status, json: (await res.json().catch(() => ({}))) as { problem?: string; status?: string; error?: string } };
   } catch {
-    return { ok: false, reason: 'unavailable' };
+    return null;
   }
-  const json = (await res.json().catch(() => ({}))) as { problem?: string; status?: string; error?: string };
-  if ((res.status === 202 || res.status === 200) && json.problem) return { ok: true, duplicate: json.status === 'duplicate', problem: json.problem };
-  if (res.status === 400) return { ok: false, reason: 'rejected', ...(json.error && { detail: json.error.slice(0, 200) }) };
+}
+
+/** Sends `decision.recorded` (same endpoint, same signature). */
+export async function sendDecision(link: PdiLink, event: { type: string }): Promise<import('./decision.ts').DecisionResult> {
+  const r = await postEvent(link, event);
+  if (r && (r.status === 202 || r.status === 200) && r.json.decision) return { ok: true, duplicate: r.json.status === 'duplicate', decision: r.json.decision };
+  if (r?.status === 400) return { ok: false, reason: 'rejected', ...(r.json.error && { detail: r.json.error.slice(0, 200) }) };
+  return { ok: false, reason: 'unavailable' };
+}
+
+export async function sendReport(link: PdiLink, event: ReturnType<typeof reportEvent>): Promise<ReportResult> {
+  const r = await postEvent(link, event);
+  if (r && (r.status === 202 || r.status === 200) && r.json.problem) return { ok: true, duplicate: r.json.status === 'duplicate', problem: r.json.problem };
+  if (r?.status === 400) return { ok: false, reason: 'rejected', ...(r.json.error && { detail: r.json.error.slice(0, 200) }) };
   return { ok: false, reason: 'unavailable' };
 }
 
