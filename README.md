@@ -26,6 +26,15 @@ Niezawodność: id zdarzenia pochodzi z okna Slacka, więc ponowne naciśnięcie
 zgłoszenia, a gdy pdi nie odpowiada, okno zostaje otwarte z jasnym komunikatem. W logu nie ma treści zgłoszenia.
 Bez `PDI_URL` skrót tylko informuje, że zgłaszanie nie jest skonfigurowane.
 
+**Automatyczne propozycje „Report it?”** (etap 1: problemy). Na kanałach wskazanych w `DI_CHANNELS_WATCH` aplikacja
+dostaje wiadomości (Events API, `message.channels`). Tani filtr (długość i słowa nazywające awarię lub blokadę, po
+polsku i angielsku) wybiera kandydatów; model (`ANTHROPIC_API_KEY`, domyślnie `claude-haiku-5-5`) ocenia jedną
+wiadomość i podpowiada pola. Prywatnie, tylko autorowi wiadomości, pojawia się „Report it? / Not now”; „Report it”
+otwiera to samo okno „Report a problem” z wypełnionymi polami do poprawienia. **Nic nie jest zapisywane bez
+kliknięcia człowieka** i bez jego zatwierdzenia okna. Do modelu trafia tylko tekst jednej wiadomości z kanału
+na liście; treść nie jest logowana ani przechowywana. Ta sama wiadomość jest oceniana raz (po restarcie może
+jeszcze raz). Etap 2: decyzje i podsumowania rozmów.
+
 **„Czeka na Ciebie” z DI Decision** (krok 17): pdi wysyła nową pozycję skrzynki (bramka, PR, triaż, ocena skutku) na
 podpisany `POST /pdi/waiting`; zatwierdzający dostaje prywatną wiadomość z terminem z operating modelu (OM1). W godzinach
 ciszy (18:00–8:00 i weekendy, `DI_CHANNELS_TIMEZONE`) Slack sam wstrzymuje wiadomość do 8:00 najbliższego dnia
@@ -74,6 +83,9 @@ npm start
 | `DI_CHANNELS_WORKSPACES` | opcjonalnie: `KANAŁ=przestrzeń,…` (np. `C0123ABCD=mobile`); reszta kanałów → przestrzeń domyślna |
 | `PDI_URL` | „Report a problem”: adres pdi (https; http tylko dla localhost); razem z `PDI_DI_CHANNELS_SIGNING_SECRET` |
 | `PDI_DI_CHANNELS_SIGNING_SECRET` | „Report a problem”: sekret nadawcy `di-channels` w pdi (`PDI_DI_CHANNELS_SIGNING_SECRET` po stronie pdi); to inny sekret niż `PDI_CHANNELS_SIGNING_SECRET` (ten podpisuje wiadomości z pdi do Channels) |
+| `DI_CHANNELS_WATCH` | propozycje: kanały publiczne do obserwowania, `C0123ABCD,C0456EFGH`; razem z `ANTHROPIC_API_KEY` i `PDI_URL` |
+| `ANTHROPIC_API_KEY` | propozycje: klucz API modelu (nigdy w logu) |
+| `DI_CHANNELS_CLASSIFIER_MODEL` | opcjonalnie: model do oceny wiadomości; domyślnie `claude-haiku-5-5` |
 | `PDI_CHANNELS_SIGNING_SECRET` | „czeka na Ciebie”: ten sam sekret co w pdi; razem z `DI_CHANNELS_APPROVER` |
 | `DI_CHANNELS_APPROVER` | identyfikator zatwierdzającego w Slacku (`U…`; profil → ⋮ → Copy member ID) |
 | `DI_CHANNELS_TIMEZONE` | strefa godzin ciszy; domyślnie `Europe/Warsaw` |

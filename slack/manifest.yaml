@@ -30,7 +30,12 @@ oauth_config:
       - im:write # open that direct message
       - users:read # the suite person behind a Slack user (ADR 17): users.info
       - users:read.email # ... by their e-mail, looked up in di-identity
+      - channels:history # suggestions: read messages in the channels listed in DI_CHANNELS_WATCH (public channels)
 settings:
+  event_subscriptions:
+    request_url: https://PUBLIC_URL/slack/events
+    bot_events:
+      - message.channels
   interactivity:
     is_enabled: true
     request_url: https://PUBLIC_URL/slack/interactions

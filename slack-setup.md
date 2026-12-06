@@ -194,6 +194,19 @@ Powtórne naciśnięcie **Report** tego samego okna nie dodaje drugiego zgłosze
 zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from the shortcut: DI Decision did not answer`
 (bez treści zgłoszenia).
 
+## 10. Automatyczne propozycje „Report it?”
+
+1. Wkleja się nowy [`slack/manifest.yaml`](slack/manifest.yaml) w **App Manifest**: dochodzi uprawnienie `channels:history`,
+   subskrypcja zdarzenia `message.channels` i adres `https://PUBLIC_URL/slack/events`. Slack sprawdzi adres (odpowiedź
+   na `url_verification`), więc usługa musi już działać. Potem **Reinstall to Workspace**.
+2. Dodaj aplikację do kanałów, które mają być obserwowane (`/invite @DI Suite`), i wpisz ich identyfikatory
+   w `DI_CHANNELS_WATCH` (kanał → Szczegóły → na dole „Channel ID”). Kanały prywatne nie są obsługiwane.
+3. Ustaw `ANTHROPIC_API_KEY` (opcjonalnie `DI_CHANNELS_CLASSIFIER_MODEL`); „Report a problem” (§9) musi być skonfigurowane.
+4. Test: na obserwowanym kanale napisz np. „Klienci nie mogą dokończyć zamówienia, płatność wywala błąd”. Tylko Ty
+   zobaczysz w wątku „This looks like a problem…”; **Report it** otwiera okno z wypełnionymi polami.
+
+Do modelu idzie tekst jednej wiadomości z obserwowanego kanału; powiedz o tym zespołowi przed włączeniem.
+
 ## Gdy coś nie działa
 
 | Objaw | Przyczyna |
