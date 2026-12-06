@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.5] - 2026-12-06
+
+### Added
+
+- **slack:** add the Summarize thread shortcut (#21)
+
 ## [0.1.4] - 2026-12-06
 
 ### Added
