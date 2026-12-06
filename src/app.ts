@@ -3,6 +3,7 @@ import { deliverAt, parseWaiting, pdiSignatureProblem, waitingText, type Waiting
 import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from './suite.ts';
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
 import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
+import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
 export interface Config {
@@ -15,6 +16,8 @@ export interface Config {
   workspaces: Record<string, string>;
   /** How long the modal waits for DI Definition before answering Slack (Slack allows 3 s in all). */
   modalTimeoutMs?: number;
+  /** DI Decision (pdi) receiving "Report a problem" (`problem.reported`); without it the shortcut says it is not set up. */
+  pdi?: PdiLink;
   /** "Waiting for you" from DI Decision (step 17); without it POST /pdi/waiting is 404. */
   waiting?: WaitingConfig;
   /** The suite identity service, to send the suite person as the author (ADR 17); without it the Slack name. */
@@ -148,7 +151,7 @@ interface Interaction {
   user?: { id?: string; name?: string; username?: string };
   channel?: { id?: string };
   message?: { text?: string; ts?: string };
-  view?: { callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } };
+  view?: { id?: string; callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } };
 }
 
 async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Promise<Response> {
@@ -172,6 +175,43 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     const answer = (await res?.json().catch(() => undefined)) as { ok?: boolean; error?: string } | undefined;
     if (!answer?.ok) deps.log(`views.open failed: ${answer?.error ?? 'no answer'}`);
     return ok();
+  }
+
+  // Message shortcut "Report a problem": a window the person fills in (who, what they cannot do, the effect).
+  if (p.type === 'message_action' && p.callback_id === REPORT_PROBLEM_CALLBACK) {
+    const team = p.team?.id ?? '';
+    const link = messageLink(p.team?.domain, p.channel?.id, p.message?.ts) ?? `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(p.channel?.id ?? '')}`;
+    const view = cfg.pdi
+      ? reportModal({ team, link })
+      : { type: 'modal', title: { type: 'plain_text', text: 'Report a problem' }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Reporting problems is not set up for this workspace yet. Ask the person who installed DI Suite.' } }] };
+    const answer = await slackApi(deps, cfg.slackBotToken, 'views.open', { trigger_id: p.trigger_id, view });
+    if (!answer.ok) deps.log(`views.open failed: ${answer.error ?? 'no answer'}`);
+    return ok();
+  }
+
+  // The window sent: DI Decision records it within Slack's time limit; the same window sent twice is one report.
+  if (p.type === 'view_submission' && p.view?.callback_id === REPORT_MODAL) {
+    if (!cfg.pdi) return ok({ response_action: 'errors', errors: { title: 'Reporting is not set up for this workspace' } });
+    const parsed = parseReport(p.view.state?.values ?? {});
+    if ('errors' in parsed) return ok({ response_action: 'errors', errors: parsed.errors });
+    let state: ReportState = { team: p.team?.id ?? '', link: '' };
+    try {
+      state = { ...state, ...JSON.parse(p.view.private_metadata ?? '{}') };
+    } catch {
+      /* the link is required by the contract: refused below */
+    }
+    if (!state.link) return ok({ response_action: 'errors', errors: { title: 'The message link is missing — close this window and start again from the message' } });
+    const user = p.user?.id ?? '';
+    const author = await authorOf(user, p.user?.name || p.user?.username || user, deps.suitePerson && within(deps.suitePerson, MODAL_SUITE_MS));
+    const event = reportEvent({ windowId: p.view.id ?? `${user}-${deps.now().getTime()}`, occurredAt: deps.now(), report: parsed.report, state, user, ...(author.suite_id && { suiteId: author.suite_id }) });
+    const r = await sendReport({ ...cfg.pdi, fetch: deps.fetch, timeoutMs: cfg.modalTimeoutMs ?? 2500 }, event);
+    deps.log(`problem report from the shortcut: ${reportOutcome(r)}`);
+    // A failure stays in the window: the person presses Report again and the same window id keeps it one report.
+    if (!r.ok) return ok({ response_action: 'errors', errors: { title: reportText(r) } });
+    return ok({
+      response_action: 'update',
+      view: { type: 'modal', title: { type: 'plain_text', text: 'Report a problem' }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: reportText(r) } }] },
+    });
   }
 
   // The modal sent: ask DI Definition within Slack's time limit and show the result in the modal.

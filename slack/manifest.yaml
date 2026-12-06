@@ -2,7 +2,7 @@
 # Replace PUBLIC_URL with the https address where di-channels runs (a tunnel works for tests), in both places.
 display_information:
   name: DI Suite
-  description: Add questions to stories in DI Definition, from Slack
+  description: Add questions to stories in DI Definition and report problems to DI Decision, from Slack
 features:
   bot_user:
     display_name: DI Suite
@@ -12,6 +12,10 @@ features:
       type: message
       callback_id: di_add_question
       description: Adds this message as a question on a story in DI Definition
+    - name: Report a problem
+      type: message
+      callback_id: di_report_problem
+      description: Opens a window to report a problem; the link to this message goes with it
   slash_commands:
     - command: /di-question
       url: https://PUBLIC_URL/slack/commands

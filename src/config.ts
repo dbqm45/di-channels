@@ -24,10 +24,20 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     ...(env.SLACK_TEAM_ID?.trim() && { slackTeam: env.SLACK_TEAM_ID.trim() }),
     definition: { url, secret: need('CI_CHANNELS_SIGNING_SECRET') },
     workspaces,
+    ...pdiFrom(env),
     ...waitingFrom(env),
     ...suiteFrom(env),
     ...suiteConnectionsFrom(env),
   };
+}
+
+/** "Report a problem" is on only with the pdi address and the secret shared with it (`PDI_DI_CHANNELS_SIGNING_SECRET`). */
+function pdiFrom(env: Record<string, string | undefined>): Pick<Config, 'pdi'> {
+  const url = env.PDI_URL?.trim();
+  const secret = env.PDI_DI_CHANNELS_SIGNING_SECRET?.trim();
+  if (!url && !secret) return {};
+  if (!url || !secret) throw new Error('PDI_URL and PDI_DI_CHANNELS_SIGNING_SECRET go together');
+  return { pdi: { url: httpsOrLoopback('PDI_URL', url), secret } };
 }
 
 /** The admin console's question about the Slack connection: the secret it shares (≥ 32 characters) and the organization. */

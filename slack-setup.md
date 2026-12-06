@@ -180,6 +180,20 @@ Wymaga sekcji 5 i 7.
    Slacka. W terminalu di-channels: `asked <pozycja>: now`. Osoba bez konta Slack z tym adresem: `not_in_slack`, a
    pdi pokazuje to przy pytaniu.
 
+## 9. „Report a problem” → DI Decision
+
+1. W pdi ustaw sekret nadawcy `PDI_DI_CHANNELS_SIGNING_SECRET` (zob. `deploy/compose.env.example` w pdi); pdi musi
+   mieć kontrakt 0.31.0 lub nowszy (do czasu wdrożenia ścieżka `/events/di-channels` odpowiada 404).
+2. Tu ustaw `PDI_URL` (adres pdi) i `PDI_DI_CHANNELS_SIGNING_SECRET` (ten sam sekret) i uruchom usługę ponownie.
+3. Skrót jest w manifeście (`di_report_problem`). W istniejącej aplikacji wklej nowy [`slack/manifest.yaml`](slack/manifest.yaml)
+   w **App Manifest** — nowych uprawnień nie trzeba.
+4. Test: najedź na wiadomość → **⋮** → **Report a problem** → wypełnij pola → **Report**. Okno pokazuje numer PRB;
+   zgłoszenie jest w pdi w statusie `new` z kanałem `slack` i linkiem do wiadomości.
+
+Powtórne naciśnięcie **Report** tego samego okna nie dodaje drugiego zgłoszenia. Gdy pdi nie odpowiada, okno
+zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from the shortcut: DI Decision did not answer`
+(bez treści zgłoszenia).
+
 ## Gdy coś nie działa
 
 | Objaw | Przyczyna |
@@ -194,6 +208,7 @@ Wymaga sekcji 5 i 7.
 | `… not found: no single suite person with the Slack e-mail` | adres w Slacku inny niż konto w suicie albo osoba jeszcze się nie logowała |
 | `… not found: DI_IDENTITY_URL answered 404 without a di-identity answer` | `DI_IDENTITY_URL` wskazuje inną usługę (np. port 3100 tej usługi) |
 | `suite person for a Slack user not found: users.info: missing_scope` | brak `users:read`/`users:read.email` albo aplikacja niezainstalowana ponownie po ich dodaniu (punkt 7) |
+| `problem report from the shortcut: DI Decision did not answer` | zły `PDI_URL`, pdi bez `PDI_DI_CHANNELS_SIGNING_SECRET` albo ze starszym kontraktem (404/401); okno zostaje otwarte, ponów po naprawie |
 | `waiting …: Slack refused the message: missing_scope` | brak `chat:write`/`im:write` albo aplikacja niezainstalowana ponownie po ich dodaniu |
 | `Slack user for a suite person not found: di-identity refused: this client may not read e-mails` | di-identity bez `email: true` dla `di-channels` albo stara wersja bez `GET /api/people/<sub>` (punkt 8) |
 | `Slack user for a suite person not found: no Slack user with the suite e-mail` | osoba ma w Slacku inny adres niż w suicie; pdi pokaże ją jako „not reachable in Slack” |
