@@ -3,6 +3,7 @@ import { deliverAt, parseWaiting, pdiSignatureProblem, waitingText, type Waiting
 import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from './suite.ts';
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
 import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
+import { SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeProblem, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
@@ -18,6 +19,8 @@ export interface Config {
   modalTimeoutMs?: number;
   /** DI Decision (pdi) receiving "Report a problem" (`problem.reported`); without it the shortcut says it is not set up. */
   pdi?: PdiLink;
+  /** Automatic suggestions in listed channels (needs `pdi`); without it Slack events are acknowledged and ignored. */
+  suggest?: { watch: string[]; classifier: ClassifierLink };
   /** "Waiting for you" from DI Decision (step 17); without it POST /pdi/waiting is 404. */
   waiting?: WaitingConfig;
   /** The suite identity service, to send the suite person as the author (ADR 17); without it the Slack name. */
@@ -87,12 +90,13 @@ export async function handle(req: Request, cfg: Config, deps: Deps): Promise<Res
   if (req.method === 'POST' && req.path === '/pdi/asked') return asked(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/digest') return digest(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/escalated') return escalated(req, cfg, deps);
-  if (req.method !== 'POST' || (req.path !== '/slack/commands' && req.path !== '/slack/interactions')) return { status: 404 };
+  if (req.method !== 'POST' || (req.path !== '/slack/commands' && req.path !== '/slack/interactions' && req.path !== '/slack/events')) return { status: 404 };
   const problem = slackSignatureProblem(cfg.slackSigningSecret, req.headers['x-slack-request-timestamp'], req.body, req.headers['x-slack-signature'], deps.now());
   if (problem) {
     deps.log(`refused a Slack request: ${problem}`);
     return { status: 401 };
   }
+  if (req.path === '/slack/events') return events(req, cfg, deps);
   const form = new URLSearchParams(req.body);
   return req.path === '/slack/commands' ? command(form, cfg, deps) : interaction(form, cfg, deps);
 }
@@ -142,6 +146,42 @@ async function command(form: URLSearchParams, cfg: Config, deps: Deps): Promise<
   return ok({ response_type: 'ephemeral', text: `Adding your question to ${parsed.key}…` });
 }
 
+interface SlackEvent {
+  type?: string;
+  challenge?: string;
+  team_id?: string;
+  event?: { type?: string; subtype?: string; bot_id?: string; user?: string; channel?: string; text?: string; ts?: string; thread_ts?: string };
+}
+
+/** Slack Events API (signed like every Slack request): the URL check, and messages in the watched channels. */
+async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> {
+  let e: SlackEvent;
+  try {
+    e = JSON.parse(req.body);
+  } catch {
+    return { status: 400 };
+  }
+  if (e.type === 'url_verification') return ok({ challenge: e.challenge ?? '' });
+  if (req.headers['x-slack-retry-num'] || !cfg.suggest || !cfg.pdi || e.type !== 'event_callback' || otherTeam(cfg, e.team_id)) return ok();
+  const m = e.event;
+  if (m?.type !== 'message' || m.subtype || m.bot_id || !m.user || !m.text || !m.channel || !m.ts) return ok();
+  if (!cfg.suggest.watch.includes(m.channel) || !looksLikeProblem(m.text)) return ok();
+  const key = `suggest:${m.channel}:${m.ts}`;
+  if (deps.seen?.has(key)) return ok();
+  deps.seen?.add(key);
+  const { channel, user, text, ts } = m;
+  const threadTs = m.thread_ts ?? ts;
+  const link = `https://slack.com/app_redirect?team=${encodeURIComponent(e.team_id ?? '')}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(ts)}`;
+  deps.defer(
+    classify({ ...cfg.suggest.classifier, fetch: deps.fetch }, text).then(async (candidate) => {
+      if (!candidate) return deps.log('suggestion: not a problem, or the model did not answer');
+      const sent = await slackApi(deps, cfg.slackBotToken, 'chat.postEphemeral', { channel, user, thread_ts: threadTs, text: 'This looks like a problem. Report it to DI Decision?', blocks: suggestionBlocks({ link, candidate }) });
+      deps.log(sent.ok ? 'suggestion: shown to the author' : `suggestion: Slack refused it: ${sent.error ?? 'unknown'}`);
+    }),
+  );
+  return ok();
+}
+
 interface Interaction {
   type?: string;
   callback_id?: string;
@@ -151,6 +191,7 @@ interface Interaction {
   user?: { id?: string; name?: string; username?: string };
   channel?: { id?: string };
   message?: { text?: string; ts?: string };
+  actions?: { action_id?: string; value?: string }[];
   view?: { id?: string; callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } };
 }
 
@@ -174,6 +215,26 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     }).catch(() => undefined);
     const answer = (await res?.json().catch(() => undefined)) as { ok?: boolean; error?: string } | undefined;
     if (!answer?.ok) deps.log(`views.open failed: ${answer?.error ?? 'no answer'}`);
+    return ok();
+  }
+
+  // A button under a private suggestion: open the same window prefilled, or take the suggestion away.
+  if (p.type === 'block_actions') {
+    const action = p.actions?.find((x) => x.action_id === SUGGEST_REPORT_ACTION || x.action_id === SUGGEST_DISMISS_ACTION);
+    if (action?.action_id === SUGGEST_DISMISS_ACTION && RESPONSE_URL.test(p.response_url ?? '')) {
+      await deps.fetch(p.response_url!, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ delete_original: true }) }).catch(() => undefined);
+    }
+    if (action?.action_id === SUGGEST_REPORT_ACTION) {
+      const ref = parseSuggestion(action.value);
+      const view = ref && cfg.pdi ? reportModal({ team: p.team?.id ?? '', link: ref.link }, ref.candidate) : undefined;
+      if (view) {
+        const answer = await slackApi(deps, cfg.slackBotToken, 'views.open', { trigger_id: p.trigger_id, view });
+        if (!answer.ok) deps.log(`views.open failed: ${answer.error ?? 'no answer'}`);
+        if (answer.ok && RESPONSE_URL.test(p.response_url ?? '')) {
+          await deps.fetch(p.response_url!, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ delete_original: true }) }).catch(() => undefined);
+        }
+      }
+    }
     return ok();
   }
 

@@ -1,5 +1,6 @@
 import { MIN_SECRET_LENGTH } from './connections.ts';
 import type { Config } from './app.ts';
+import { watchFrom } from './suggest.ts';
 
 /** Configuration from the environment; a missing setting stops the start with its name (never its value). */
 export function configFrom(env: Record<string, string | undefined>): Config {
@@ -25,6 +26,7 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     definition: { url, secret: need('CI_CHANNELS_SIGNING_SECRET') },
     workspaces,
     ...pdiFrom(env),
+    ...suggestFrom(env),
     ...waitingFrom(env),
     ...suiteFrom(env),
     ...suiteConnectionsFrom(env),
@@ -38,6 +40,16 @@ function pdiFrom(env: Record<string, string | undefined>): Pick<Config, 'pdi'> {
   if (!url && !secret) return {};
   if (!url || !secret) throw new Error('PDI_URL and PDI_DI_CHANNELS_SIGNING_SECRET go together');
   return { pdi: { url: httpsOrLoopback('PDI_URL', url), secret } };
+}
+
+/** Automatic suggestions: the watched channels and the model key go together, and need "Report a problem" (`PDI_URL`). */
+function suggestFrom(env: Record<string, string | undefined>): Pick<Config, 'suggest'> {
+  const watch = watchFrom(env.DI_CHANNELS_WATCH);
+  const apiKey = env.ANTHROPIC_API_KEY?.trim();
+  if (!watch.length && !apiKey) return {};
+  if (!watch.length || !apiKey) throw new Error('DI_CHANNELS_WATCH and ANTHROPIC_API_KEY go together');
+  if (!env.PDI_URL?.trim()) throw new Error('DI_CHANNELS_WATCH needs PDI_URL (suggestions end in "Report a problem")');
+  return { suggest: { watch, classifier: { apiKey, model: env.DI_CHANNELS_CLASSIFIER_MODEL?.trim() || 'claude-haiku-5-5' } } };
 }
 
 /** The admin console's question about the Slack connection: the secret it shares (≥ 32 characters) and the organization. */

@@ -41,13 +41,13 @@ export type ReportResult = { ok: true; duplicate: boolean; problem: string } | {
 const pdiSignature = (secret: string, timestamp: string, body: string) => `v1=${createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')}`;
 
 /** The window behind the message shortcut: what the problem is, who has it, what the person cannot do, the effect. */
-export function reportModal(state: ReportState) {
-  const field = (block: string, label: string, max: number, extra: Record<string, unknown> = {}, optional = false) => ({
+export function reportModal(state: ReportState, initial: Partial<Report> = {}) {
+  const field = (block: keyof Report, label: string, max: number, extra: Record<string, unknown> = {}, optional = false) => ({
     type: 'input',
     block_id: block,
     optional,
     label: { type: 'plain_text', text: label },
-    element: { type: 'plain_text_input', action_id: 'value', max_length: max, ...extra },
+    element: { type: 'plain_text_input', action_id: 'value', max_length: max, ...(initial[block] && { initial_value: initial[block]!.slice(0, max) }), ...extra },
   });
   return {
     type: 'modal',
