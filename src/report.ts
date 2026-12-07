@@ -8,7 +8,7 @@ import { createHmac } from 'node:crypto';
  * The person writes the description; nothing is guessed from the conversation. The link to the message is the source.
  */
 /** The contract version the event is built for; `test/report.test.ts` keeps it equal to the pinned `contract/`. */
-export const CONTRACT_VERSION = '0.32.0';
+export const CONTRACT_VERSION = '0.34.0';
 export const REPORT_PROBLEM_CALLBACK = 'di_report_problem';
 export const REPORT_MODAL = 'di_report_modal';
 
