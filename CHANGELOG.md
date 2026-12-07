@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.9] - 2026-12-07
+
+### Fixed
+
+- keep delivery marks in a shared state directory (#25)
+
 ## [0.1.8] - 2026-12-07
 
 ### Added
