@@ -4,8 +4,8 @@
 #   cp .env.example .env     # fill it in; never committed
 #   docker compose up -d --build
 #
-# One replica only: the "already sent" marks (duplicate events from pdi) and the people cache live in memory, so a
-# restart forgets them (README.md, "Kontener").
+# The "already sent" marks (duplicate events from pdi) live in the `state` volume, so a restart or a second replica
+# mounting it does not send a message twice (README.md, "Kontener").
 services:
   app:
     build: .
@@ -17,3 +17,8 @@ services:
     # Only on the machine itself: the TLS proxy in front is the public address.
     ports:
       - "127.0.0.1:${DI_CHANNELS_PORT:-3100}:3100"
+    volumes:
+      - state:/data
+
+volumes:
+  state:

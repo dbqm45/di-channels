@@ -6,6 +6,7 @@ import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organization
 import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, type DecisionState } from './decision.ts';
 import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
+import type { Marks } from './marks.ts';
 import { SUMMARIZE_CALLBACK, summarize, threadText, MAX_MESSAGES, type ThreadMessage } from './thread.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
@@ -52,8 +53,8 @@ export interface Deps {
   /** Work after the answer to Slack (the slash command replies through its response_url). */
   defer: (work: Promise<unknown>) => void;
   log: (msg: string) => void;
-  /** Ids of pdi messages already delivered (a retried delivery is not sent twice); per process. */
-  seen?: Set<string>;
+  /** Ids of pdi messages already delivered (a retried delivery is not sent twice); shared with DI_CHANNELS_STATE_DIR. */
+  seen?: Marks;
   /** The suite person behind a Slack user (suite.ts); null when there is none or the suite does not answer. */
   suitePerson?: FindSuitePerson;
   /** The Slack user of a suite person (suite.ts, DI Team T6); null when there is none. */
