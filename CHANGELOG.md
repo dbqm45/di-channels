@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.11] - 2026-12-07
+
+### Fixed
+
+- give a long thread's reply the messages just before it (#27)
+
 ## [0.1.10] - 2026-12-07
 
 ### Added
