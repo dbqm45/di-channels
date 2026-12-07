@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.8] - 2026-12-07
+
+### Added
+
+- send waiting messages to the deciders pdi names (N1) (#24)
+
 ## [0.1.7] - 2026-12-06
 
 ### Added
