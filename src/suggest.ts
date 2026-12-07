@@ -7,7 +7,7 @@ import { DATA_RULE, asPromptData } from './prompt-data.ts';
  *
  * A reply in a thread is judged with the earlier messages of its thread as context, so "Agreed, let's do that" becomes
  * the decision the thread reached. What leaves the app: the text of that message and, for a reply, of at most
- * CONTEXT_MESSAGES earlier messages of its thread, to the model API, for watched channels only. It is never logged.
+ * CONTEXT_MESSAGES earlier messages of its thread (its first and the newest before the reply), to the model API, for watched channels only. It is never logged.
  */
 export interface ClassifierLink {
   apiKey: string;
@@ -42,7 +42,7 @@ export const MIN_LENGTH = 25;
 /** A reply in a thread may be this short: the thread says what it agrees to. */
 export const MIN_REPLY_LENGTH = 6;
 export const MAX_LENGTH = 2000;
-/** Earlier messages of the thread sent with a reply, the newest kept. */
+/** Earlier messages of the thread sent with a reply: its first and the newest before the reply. */
 export const CONTEXT_MESSAGES = 20;
 
 export const looksLikeProblem = (text: string): boolean => text.trim().length >= MIN_LENGTH && SIGNAL.test(text);

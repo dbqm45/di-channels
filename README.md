@@ -32,7 +32,7 @@ polsku i angielsku) wybiera kandydatów; model (`ANTHROPIC_API_KEY`, domyślnie 
 wiadomość i podpowiada pola. Prywatnie, tylko autorowi wiadomości, pojawia się „Report it? / Not now”; „Report it”
 otwiera to samo okno „Report a problem” z wypełnionymi polami do poprawienia. **Nic nie jest zapisywane bez
 kliknięcia człowieka** i bez jego zatwierdzenia okna. Do modelu trafia tekst wiadomości z kanału na liście, a dla
-odpowiedzi w wątku także do 20 wcześniejszych wiadomości tego wątku (bez botów, autorzy tylko jako identyfikatory);
+odpowiedzi w wątku także do 20 wcześniejszych wiadomości tego wątku (pierwsza i najnowsze, bez botów, autorzy tylko jako identyfikatory);
 treść nie jest logowana ani przechowywana. Ta sama wiadomość jest oceniana raz. Tekst ze Slacka jest w prompcie danymi (AN5): aplikacja owija go we własne znaczniki i rozbraja
 znacznik `<message>` albo `<thread>` wpisany w treść, więc wiadomość nie zamknie ramki ani nie podszyje się pod inną
 osobę w wątku ([procedura incydentu AI](https://github.com/dbqm45/pdi/blob/main/docs/procedura-incydentu-ai.md)).
@@ -48,8 +48,10 @@ typ `slack.thread_decision`, pochodzenie `di-channels` z linkiem do wątku): dec
 „Zgoda, robimy tak” albo „Agreed, let's do that” (filtr przepuszcza je tylko w wątku) staje się propozycją z decyzją,
 do której wątek doszedł: *co zdecydowano* z propozycji z wątku, *dlaczego* z powodów podanych w wątku. Model ocenia
 odpowiedź, nie wątek: sama dyskusja, sprzeciw albo pytanie to nic. Gdy wątku nie da się przeczytać (aplikacji nie ma
-na kanale), krótka odpowiedź nie jest oceniana, a pełna wiadomość jest oceniana sama. Wątek czytany jest od początku,
-do 40 wiadomości (`conversations.replies`, to samo uprawnienie `channels:history`).
+na kanale), krótka odpowiedź nie jest oceniana, a pełna wiadomość jest oceniana sama. Aplikacja czyta wątek do
+odpowiedzi (`conversations.replies`, to samo uprawnienie `channels:history`, najwyżej 5 stron po 200 wiadomości) i
+bierze jego pierwszą wiadomość oraz najnowsze przed odpowiedzią, razem do 20 i do 9000 znaków, więc w długim wątku
+kontekstem jest to, na co odpowiedź odpowiada.
 
 **Podsumowanie wątku.** Skrót wiadomości „Summarize thread” (na dowolnej wiadomości wątku) czyta cały wątek
 (`conversations.replies`, do 40 wiadomości; aplikacja musi być na kanale) i odpowiada **prywatnie, tylko osobie, która
