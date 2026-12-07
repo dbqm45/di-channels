@@ -4,7 +4,7 @@ import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
 import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
 import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, type DecisionState } from './decision.ts';
-import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
+import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
 import type { Marks } from './marks.ts';
 import { SUMMARIZE_CALLBACK, summarize, threadText, MAX_MESSAGES, type ThreadMessage } from './thread.ts';
@@ -169,22 +169,35 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   if (req.headers['x-slack-retry-num'] || !cfg.suggest || !cfg.pdi || e.type !== 'event_callback' || otherTeam(cfg, e.team_id)) return ok();
   const m = e.event;
   if (m?.type !== 'message' || m.subtype || m.bot_id || !m.user || !m.text || !m.channel || !m.ts) return ok();
-  if (!cfg.suggest.watch.includes(m.channel) || !looksLikeCandidate(m.text)) return ok();
+  const reply = !!m.thread_ts && m.thread_ts !== m.ts;
+  if (!cfg.suggest.watch.includes(m.channel) || !looksLikeCandidate(m.text, reply)) return ok();
   const key = `suggest:${m.channel}:${m.ts}`;
   if (deps.seen?.has(key)) return ok();
   deps.seen?.add(key);
   const { channel, user, text, ts } = m;
   const threadTs = m.thread_ts ?? ts;
   const link = `https://slack.com/app_redirect?team=${encodeURIComponent(e.team_id ?? '')}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(ts)}`;
+  const classifier = cfg.suggest.classifier;
   deps.defer(
-    classify({ ...cfg.suggest.classifier, fetch: deps.fetch }, text).then(async (found) => {
+    (reply ? threadBefore(deps, cfg.slackBotToken, channel, threadTs, ts) : Promise.resolve(undefined)).then(async (thread) => {
+      // A short agreement means nothing without its thread: when the thread cannot be read, judge only a full message.
+      if (reply && thread === undefined && !looksLikeCandidate(text)) return deps.log('suggestion: a short reply without its thread, not judged');
+      const found = await classify({ ...classifier, fetch: deps.fetch }, text, thread);
       if (!found) return deps.log('suggestion: nothing to suggest, or the model did not answer');
       const ref = found.kind === 'decision' ? { link, decision: { statement: found.statement, why: found.why }, at: { channel, ts } } : { link, candidate: { title: found.title, who: found.who, cannot: found.cannot, impact: found.impact } };
       const sent = await slackApi(deps, cfg.slackBotToken, 'chat.postEphemeral', { channel, user, thread_ts: threadTs, text: found.kind === 'decision' ? 'This looks like a decision. Save it to DI Decision?' : 'This looks like a problem. Report it to DI Decision?', blocks: suggestionBlocks(ref) });
-      deps.log(sent.ok ? `suggestion (${found.kind}): shown to the author` : `suggestion: Slack refused it: ${sent.error ?? 'unknown'}`);
+      deps.log(sent.ok ? `suggestion (${found.kind}${thread ? ', from the thread' : ''}): shown to the author` : `suggestion: Slack refused it: ${sent.error ?? 'unknown'}`);
     }),
   );
   return ok();
+}
+
+/** The thread's messages before `ts`, newest CONTEXT_MESSAGES, as model data; undefined when Slack does not give them. */
+async function threadBefore(deps: Deps, token: string, channel: string, threadTs: string, ts: string): Promise<string | undefined> {
+  const read = await fetchReplies(deps, token, channel, threadTs);
+  if (!read.ok) return undefined;
+  const earlier = read.messages.filter((x) => x.ts && Number(x.ts) < Number(ts)).slice(-CONTEXT_MESSAGES);
+  return threadText(earlier) || undefined;
 }
 
 interface Interaction {
