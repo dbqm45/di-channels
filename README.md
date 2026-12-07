@@ -59,6 +59,10 @@ ciszy (18:00–8:00 i weekendy, `DI_CHANNELS_TIMEZONE`) Slack sam wstrzymuje wia
 roboczego (`chat.scheduleMessage`).
 Kolejne etapy terminu (N3) przychodzą jako osobne wiadomości: przypomnienie, „termin dziś”, „po terminie”, „zmiana
 wstrzymana” (2 × termin) i „lista do przeglądu” (4 × termin).
+Od N1 (operating model w konfiguracji pdi, OM3) pdi może podać w wiadomości `to`: do 5 `sub` osób, które decydują o
+pozycji (decydent typu decyzji, a w czasie jego nieobecności i po terminie także zastępca). Z połączeniem z suitą
+każda z nich, którą da się znaleźć w Slacku, dostaje wiadomość zamiast stałego zatwierdzającego. Gdy nie ma `to`,
+połączenia z suitą albo nikogo z listy w Slacku, wiadomość idzie do `DI_CHANNELS_APPROVER` jak dotąd.
 
 **„Ask team” i dzienny skrót z DI Decision** (DI Team T6, plan: dbqm45/pdi `docs/plan-t6-skroty-slack.md`):
 - `POST /pdi/asked`: gdy decydent w pdi pyta zespół, każda zapytana osoba dostaje prywatną wiadomość: kto pyta, o

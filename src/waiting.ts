@@ -5,6 +5,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * (`X-PDI-Signature: v1=<hex HMAC-SHA256(PDI_CHANNELS_SIGNING_SECRET, "<X-PDI-Timestamp>.<raw body>")>`, 5 minutes).
  * The approver gets a direct message; inside quiet hours (operating model OM1: 18:00–8:00 and weekends) Slack holds
  * it until 8:00 of the next working day (chat.scheduleMessage), so nothing is queued here.
+ *
+ * N1 (pdi's operating model in configuration, OM3): pdi may name who decides the item in `to` (suite person ids: the
+ * decider of the decision type, and the deputy during an absence or after the deadline). With the suite link each of
+ * them found in Slack gets the message instead of the fixed approver; nobody found, or no `to`, means the approver.
  */
 export interface WaitingConfig {
   secret: string;
@@ -30,7 +34,12 @@ export interface Waiting {
   change?: string;
   gate?: string;
   url?: string;
+  /** N1: suite person ids of who decides now; absent means the fixed approver. */
+  to?: string[];
 }
+
+export const MAX_TO = 5;
+const PERSON = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const PDI_TOLERANCE_SECONDS = 300;
 export const QUIET_FROM = 18;
@@ -58,6 +67,8 @@ export function parseWaiting(body: unknown): Waiting | string {
   if (typeof b.business_days !== 'number' || !Number.isInteger(b.business_days) || b.business_days < 0 || b.business_days > 60) return 'business_days: a whole number';
   if (b.change !== undefined && !str('change', 40)) return 'change: too long';
   if (b.gate !== undefined && !str('gate', 120)) return 'gate: too long';
+  if (b.to !== undefined && (!Array.isArray(b.to) || b.to.length === 0 || b.to.length > MAX_TO || !b.to.every((p) => typeof p === 'string' && PERSON.test(p))))
+    return `to: 1–${MAX_TO} suite person ids`;
   if (b.url !== undefined && (!str('url', 500) || !/^https?:\/\/\S+$/.test(b.url as string) || /[?&]t=/.test(b.url as string))) return 'url: an http(s) address without a session token';
   return {
     id: b.id as string,
@@ -71,6 +82,7 @@ export function parseWaiting(body: unknown): Waiting | string {
     ...(b.change !== undefined && { change: b.change as string }),
     ...(b.gate !== undefined && { gate: b.gate as string }),
     ...(b.url !== undefined && { url: b.url as string }),
+    ...(b.to !== undefined && { to: [...new Set(b.to as string[])] }),
   };
 }
 

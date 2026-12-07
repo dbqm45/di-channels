@@ -157,4 +157,33 @@ describe('waiting for you (step 17)', () => {
     assert.throws(() => configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p', DI_CHANNELS_APPROVER: 'ola' }), /Slack user id/);
     assert.throws(() => configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p', DI_CHANNELS_APPROVER: 'U0ABC', DI_CHANNELS_TIMEZONE: 'Mars/Base' }), /time zone/);
   });
+
+  it('WT-11: N1 — the people pdi names in `to` get the message instead of the approver', async () => {
+    const ANNA = '3f1c2a9e-5b7d-4e21-9c4a-0d8e6f1b2a37';
+    const MAREK = '8a2d4c6e-1f3b-4a59-b7c8-2e9d0f4a6b13';
+    const EWA = '0b7e5d3c-2a19-4f68-8c47-1d6e9f2a3b50';
+    const users: Record<string, string> = { [ANNA]: 'U0ANNA', [MAREK]: 'U0MAREK' };
+    const linked: Config = { ...cfg, suite: { issuer: 'https://id.example.com/realms/suite', clientId: 'di-channels', clientSecret: 'secret', identityUrl: 'https://id.example.com' } };
+    const w = world(WORKING);
+    w.deps.slackUserOf = async (p: string) => users[p] ?? null;
+    const res = await handle(signed(message({ id: 'waiting-a', stage: 'overdue', to: [ANNA, MAREK, EWA] }), WORKING), linked, w.deps);
+    assert.deepEqual(res.body, { delivered: 'now', to: 2 });
+    const opened = w.calls.filter((c) => c.method === 'conversations.open').map((c) => c.body.users);
+    assert.deepEqual(opened, ['U0ANNA', 'U0MAREK'], 'Ewa is not in Slack; the approver gets nothing');
+
+    const nobody = world(WORKING);
+    nobody.deps.slackUserOf = async () => null;
+    await handle(signed(message({ id: 'waiting-b', to: [EWA] }), WORKING), linked, nobody.deps);
+    assert.deepEqual(nobody.calls[0]!.body, { users: 'U0APPROVER' }, 'nobody named is in Slack: the approver');
+
+    const unlinked = world(WORKING);
+    await handle(signed(message({ id: 'waiting-c', to: [ANNA] }), WORKING), cfg, unlinked.deps);
+    assert.deepEqual(unlinked.calls[0]!.body, { users: 'U0APPROVER' }, 'without the suite link: the approver');
+
+    assert.equal(parseWaiting(message({ to: [] })), 'to: 1–5 suite person ids');
+    assert.equal(parseWaiting(message({ to: ['s-ola'] })), 'to: 1–5 suite person ids');
+    const twice = parseWaiting(message({ to: [ANNA, ANNA] }));
+    assert.ok(typeof twice !== 'string');
+    assert.deepEqual(twice.to, [ANNA]);
+  });
 });
