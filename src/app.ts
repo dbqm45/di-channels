@@ -7,7 +7,7 @@ import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal,
 import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
 import type { Marks } from './marks.ts';
-import { SUMMARIZE_CALLBACK, summarize, threadText, MAX_MESSAGES, type ThreadMessage } from './thread.ts';
+import { SUMMARIZE_CALLBACK, summarize, threadText, MAX_MESSAGES, MAX_THREAD_CHARS, type ThreadMessage } from './thread.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
@@ -192,12 +192,50 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   return ok();
 }
 
-/** The thread's messages before `ts`, newest CONTEXT_MESSAGES, as model data; undefined when Slack does not give them. */
+/** Pages of `conversations.replies` read for one reply's context: a longer thread keeps its root and is cut there. */
+export const CONTEXT_PAGES = 5;
+const CONTEXT_PAGE_SIZE = 200;
+
+/**
+ * The thread's messages before `ts` as model data: its first message (the proposal is often there) and the newest
+ * others up to CONTEXT_MESSAGES, however long the thread; undefined when Slack does not give them. Reads the thread
+ * up to the reply only (`latest`), page by page, at most CONTEXT_PAGES pages.
+ */
 async function threadBefore(deps: Deps, token: string, channel: string, threadTs: string, ts: string): Promise<string | undefined> {
-  const read = await fetchReplies(deps, token, channel, threadTs);
-  if (!read.ok) return undefined;
-  const earlier = read.messages.filter((x) => x.ts && Number(x.ts) < Number(ts)).slice(-CONTEXT_MESSAGES);
-  return threadText(earlier) || undefined;
+  const earlier: ThreadMessage[] = [];
+  let cursor = '';
+  for (let page = 0; page < CONTEXT_PAGES; page++) {
+    const params = new URLSearchParams({ channel, ts: threadTs, latest: ts, inclusive: 'false', limit: String(CONTEXT_PAGE_SIZE), ...(cursor && { cursor }) });
+    const res = await deps
+      .fetch('https://slack.com/api/conversations.replies', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Bearer ${token}` }, body: params.toString() })
+      .catch(() => undefined);
+    const json = (await res?.json().catch(() => undefined)) as { ok?: boolean; messages?: ThreadMessage[]; response_metadata?: { next_cursor?: string } } | undefined;
+    if (!json?.ok) return earlier.length ? contextOf(earlier, ts) : undefined;
+    earlier.push(...(json.messages ?? []));
+    cursor = json.response_metadata?.next_cursor ?? '';
+    if (!cursor) break;
+  }
+  return contextOf(earlier, ts);
+}
+
+/** The root and the newest people's messages before `ts`, at most CONTEXT_MESSAGES and MAX_THREAD_CHARS, oldest first. */
+export function contextOf(messages: ThreadMessage[], ts: string): string | undefined {
+  const seen = new Set<string>();
+  const people = messages
+    .filter((x) => x.ts && Number(x.ts) < Number(ts) && !x.bot_id && !x.subtype && x.text?.trim() && !seen.has(x.ts) && seen.add(x.ts))
+    .sort((a, b) => Number(a.ts) - Number(b.ts));
+  const [root, ...rest] = people;
+  if (!root) return undefined;
+  // Newest first until the message or size limit, then the root in front: the end of a long thread is what the reply answers.
+  let size = threadText([root]).length;
+  const newest: ThreadMessage[] = [];
+  for (const m of rest.reverse()) {
+    const length = threadText([m]).length + 1;
+    if (newest.length + 1 >= CONTEXT_MESSAGES || size + length > MAX_THREAD_CHARS) break;
+    newest.unshift(m);
+    size += length;
+  }
+  return threadText([root, ...newest]) || undefined;
 }
 
 interface Interaction {

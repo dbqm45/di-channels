@@ -22,7 +22,7 @@ const modelSays = (obj: unknown) => ({ content: [{ type: 'text', text: JSON.stri
 const PROBLEM = modelSays({ kind: 'problem', title: 'Checkout fails with an expiring card', who: 'Customers', cannot: 'Finish the order', impact: 'Lost orders' });
 
 interface Sent { url: string; body: string }
-function world(model: { status: number; body: unknown } | 'down' = { status: 200, body: PROBLEM }, replies: unknown = { ok: true, messages: [] }) {
+function world(model: { status: number; body: unknown } | 'down' = { status: 200, body: PROBLEM }, replies: unknown | ((form: URLSearchParams) => unknown) = { ok: true, messages: [] }) {
   const sent: Sent[] = [];
   const logs: string[] = [];
   const work: Promise<unknown>[] = [];
@@ -32,7 +32,7 @@ function world(model: { status: number; body: unknown } | 'down' = { status: 200
       if (model === 'down') throw new Error('offline');
       return new Response(JSON.stringify(model.body), { status: model.status });
     }
-    if (String(url) === 'https://slack.com/api/conversations.replies') return new Response(JSON.stringify(replies), { status: 200 });
+    if (String(url) === 'https://slack.com/api/conversations.replies') return new Response(JSON.stringify(typeof replies === 'function' ? replies(new URLSearchParams(String(init?.body))) : replies), { status: 200 });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }) as typeof fetch;
   const deps: Deps = { fetch: fakeFetch, now: () => NOW, defer: (w) => void work.push(w), log: (m) => void logs.push(m), seen: new Set() };
@@ -175,6 +175,8 @@ describe('a reply in a thread', () => {
 
     assert.equal(read.get('channel'), 'C0WATCH');
     assert.equal(read.get('ts'), ROOT);
+    assert.equal(read.get('latest'), REPLY);
+    assert.equal(read.get('inclusive'), 'false');
     assert.match(model.system, /reply in a thread/);
     assert.match(content, /^<thread>\n<message from="U0ANNA">Proposal: accept cards/);
     assert.match(content, /<message from="U0PIOTR">Fine by me/);
@@ -200,6 +202,47 @@ describe('a reply in a thread', () => {
     const model = JSON.parse(calls(full, 'https://api.anthropic.com')[0]!.body);
     assert.doesNotMatch(model.messages[0].content, /<thread>/);
     assert.equal(calls(full, 'https://slack.com/api/chat.postEphemeral').length, 1);
+  });
+
+  it('a long thread keeps its root and the messages just before the reply, read page by page', async () => {
+    const LONG_REPLY = '1700009999.000000';
+    const all = Array.from({ length: 60 }, (_, i) => ({ user: `U0P${i}`, ts: `${1700000000 + i * 10}.000100`, text: i === 0 ? 'Proposal: move the nightly batch to 2:00' : `Message number ${i} of the discussion` }));
+    const pages: URLSearchParams[] = [];
+    const w = world({ status: 200, body: DECISION }, (form: URLSearchParams) => {
+      pages.push(form);
+      const from = Number(form.get('cursor') ?? 0);
+      return { ok: true, messages: all.slice(from, from + 25), ...(from + 25 < all.length && { response_metadata: { next_cursor: String(from + 25) } }) };
+    });
+    await post(w, message({ text: 'Agreed, robimy tak.', ts: LONG_REPLY, thread_ts: all[0]!.ts }));
+    await w.settle();
+    const content: string = JSON.parse(calls(w, 'https://api.anthropic.com')[0]!.body).messages[0].content;
+    const froms = [...content.matchAll(/<message from="(U0P\d+)">/g)].map((m) => m[1]);
+
+    assert.equal(pages.length, 3);
+    assert.deepEqual([pages[1]!.get('cursor'), pages[2]!.get('cursor')], ['25', '50']);
+    assert.equal(froms.length, 20);
+    assert.equal(froms[0], 'U0P0', 'the root first');
+    assert.deepEqual(froms.slice(1), Array.from({ length: 19 }, (_, i) => `U0P${41 + i}`), 'then the newest, in order');
+  });
+
+  it('keeps the newest messages when long ones reach the size limit, and stops after a few pages', async () => {
+    const LONG_REPLY = '1700009999.000000';
+    const all = Array.from({ length: 30 }, (_, i) => ({ user: `U0P${i}`, ts: `${1700000000 + i * 10}.000100`, text: `${i}: ${'x'.repeat(700)}` }));
+    const w = world({ status: 200, body: DECISION }, { ok: true, messages: all });
+    await post(w, message({ text: 'Agreed, robimy tak.', ts: LONG_REPLY, thread_ts: all[0]!.ts }));
+    await w.settle();
+    const content: string = JSON.parse(calls(w, 'https://api.anthropic.com')[0]!.body).messages[0].content;
+    const froms = [...content.matchAll(/<message from="(U0P\d+)">/g)].map((m) => m[1]);
+    assert.equal(froms[0], 'U0P0');
+    assert.equal(froms.at(-1), 'U0P29', 'the message just before the reply is kept');
+    assert.ok(froms.length < 20 && content.length < 9500);
+
+    let asked = 0;
+    const endless = world({ status: 200, body: DECISION }, () => ({ ok: true, messages: [all[asked++ % 30]], response_metadata: { next_cursor: `c${asked}` } }));
+    await post(endless, message({ text: 'Agreed, robimy tak.', ts: LONG_REPLY, thread_ts: all[0]!.ts }));
+    await endless.settle();
+    assert.equal(calls(endless, 'https://slack.com/api/conversations.replies').length, 5);
+    assert.equal(calls(endless, 'https://api.anthropic.com').length, 1);
   });
 
   it('a message outside a thread (or the thread root) never reads the thread', async () => {
