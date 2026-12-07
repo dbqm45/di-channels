@@ -7,7 +7,7 @@ import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal,
 import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
 import type { Marks } from './marks.ts';
-import { SUMMARIZE_CALLBACK, summarize, threadText, MAX_MESSAGES, MAX_THREAD_CHARS, type ThreadMessage } from './thread.ts';
+import { SUMMARIZE_CALLBACK, rootAndNewest, summarize, summaryText, threadText, type ThreadMessage } from './thread.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
@@ -192,50 +192,43 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   return ok();
 }
 
-/** Pages of `conversations.replies` read for one reply's context: a longer thread keeps its root and is cut there. */
-export const CONTEXT_PAGES = 5;
-const CONTEXT_PAGE_SIZE = 200;
+/** Pages of `conversations.replies` read for one thread: a longer thread keeps its root and is cut there. */
+export const THREAD_PAGES = 5;
+const THREAD_PAGE_SIZE = 200;
 
 /**
- * The thread's messages before `ts` as model data: its first message (the proposal is often there) and the newest
- * others up to CONTEXT_MESSAGES, however long the thread; undefined when Slack does not give them. Reads the thread
- * up to the reply only (`latest`), page by page, at most CONTEXT_PAGES pages.
+ * A thread's messages (form-encoded, as `conversations.replies` expects; the bot must be in the channel), page by page,
+ * at most THREAD_PAGES pages; with `latest` only those before it. A page that fails after the first keeps what was read.
  */
-async function threadBefore(deps: Deps, token: string, channel: string, threadTs: string, ts: string): Promise<string | undefined> {
-  const earlier: ThreadMessage[] = [];
+async function readReplies(deps: Deps, token: string, channel: string, threadTs: string, latest?: string): Promise<{ ok: true; messages: ThreadMessage[] } | { ok: false; error: string }> {
+  const messages: ThreadMessage[] = [];
   let cursor = '';
-  for (let page = 0; page < CONTEXT_PAGES; page++) {
-    const params = new URLSearchParams({ channel, ts: threadTs, latest: ts, inclusive: 'false', limit: String(CONTEXT_PAGE_SIZE), ...(cursor && { cursor }) });
+  for (let page = 0; page < THREAD_PAGES; page++) {
+    const params = new URLSearchParams({ channel, ts: threadTs, ...(latest && { latest, inclusive: 'false' }), limit: String(THREAD_PAGE_SIZE), ...(cursor && { cursor }) });
     const res = await deps
       .fetch('https://slack.com/api/conversations.replies', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Bearer ${token}` }, body: params.toString() })
       .catch(() => undefined);
-    const json = (await res?.json().catch(() => undefined)) as { ok?: boolean; messages?: ThreadMessage[]; response_metadata?: { next_cursor?: string } } | undefined;
-    if (!json?.ok) return earlier.length ? contextOf(earlier, ts) : undefined;
-    earlier.push(...(json.messages ?? []));
+    const json = (await res?.json().catch(() => undefined)) as { ok?: boolean; error?: string; messages?: ThreadMessage[]; response_metadata?: { next_cursor?: string } } | undefined;
+    if (!json?.ok) return page > 0 ? { ok: true, messages } : { ok: false, error: json?.error ?? 'no answer' };
+    messages.push(...(json.messages ?? []));
     cursor = json.response_metadata?.next_cursor ?? '';
     if (!cursor) break;
   }
-  return contextOf(earlier, ts);
+  return { ok: true, messages };
+}
+
+/**
+ * The thread's messages before `ts` as model data: its first message (the proposal is often there) and the newest
+ * others up to CONTEXT_MESSAGES, however long the thread; undefined when Slack does not give them.
+ */
+async function threadBefore(deps: Deps, token: string, channel: string, threadTs: string, ts: string): Promise<string | undefined> {
+  const read = await readReplies(deps, token, channel, threadTs, ts);
+  return read.ok ? contextOf(read.messages, ts) : undefined;
 }
 
 /** The root and the newest people's messages before `ts`, at most CONTEXT_MESSAGES and MAX_THREAD_CHARS, oldest first. */
 export function contextOf(messages: ThreadMessage[], ts: string): string | undefined {
-  const seen = new Set<string>();
-  const people = messages
-    .filter((x) => x.ts && Number(x.ts) < Number(ts) && !x.bot_id && !x.subtype && x.text?.trim() && !seen.has(x.ts) && seen.add(x.ts))
-    .sort((a, b) => Number(a.ts) - Number(b.ts));
-  const [root, ...rest] = people;
-  if (!root) return undefined;
-  // Newest first until the message or size limit, then the root in front: the end of a long thread is what the reply answers.
-  let size = threadText([root]).length;
-  const newest: ThreadMessage[] = [];
-  for (const m of rest.reverse()) {
-    const length = threadText([m]).length + 1;
-    if (newest.length + 1 >= CONTEXT_MESSAGES || size + length > MAX_THREAD_CHARS) break;
-    newest.unshift(m);
-    size += length;
-  }
-  return threadText([root, ...newest]) || undefined;
+  return threadText(rootAndNewest(messages, { max: CONTEXT_MESSAGES, before: ts }).kept) || undefined;
 }
 
 interface Interaction {
@@ -311,12 +304,12 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     const classifier = cfg.suggest.classifier;
     deps.defer(
       (async () => {
-        const read = await fetchReplies(deps, cfg.slackBotToken, channel, rootTs);
+        const read = await readReplies(deps, cfg.slackBotToken, channel, rootTs);
         if (!read.ok) {
           deps.log(`summary: could not read the thread: ${read.error}`);
           return void (await answer({ text: read.error === 'not_in_channel' || read.error === 'channel_not_found' ? 'I can only read threads in channels I am a member of. Add the app to this channel (`/invite`) and try again.' : 'I could not read this thread.' }));
         }
-        const text = threadText(read.messages);
+        const text = summaryText(read.messages);
         if (!text) return void (await answer({ text: 'There is nothing to summarize in this thread yet.' }));
         const s = await summarize({ ...classifier, fetch: deps.fetch }, text);
         if (!s) {
@@ -436,15 +429,6 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     });
   }
   return ok();
-}
-
-/** The replies of a thread (form-encoded, as `conversations.replies` expects); the bot must be in the channel. */
-async function fetchReplies(deps: Deps, token: string, channel: string, ts: string): Promise<{ ok: true; messages: ThreadMessage[] } | { ok: false; error: string }> {
-  const res = await deps
-    .fetch('https://slack.com/api/conversations.replies', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Bearer ${token}` }, body: new URLSearchParams({ channel, ts, limit: String(MAX_MESSAGES) }).toString() })
-    .catch(() => undefined);
-  const json = (await res?.json().catch(() => undefined)) as { ok?: boolean; error?: string; messages?: ThreadMessage[] } | undefined;
-  return json?.ok ? { ok: true, messages: json.messages ?? [] } : { ok: false, error: json?.error ?? 'no answer' };
 }
 
 const slackApi = async (deps: Deps, token: string, method: string, body: unknown): Promise<{ ok?: boolean; error?: string; channel?: { id?: string } }> => {

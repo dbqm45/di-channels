@@ -54,7 +54,9 @@ bierze jego pierwszą wiadomość oraz najnowsze przed odpowiedzią, razem do 20
 kontekstem jest to, na co odpowiedź odpowiada.
 
 **Podsumowanie wątku.** Skrót wiadomości „Summarize thread” (na dowolnej wiadomości wątku) czyta cały wątek
-(`conversations.replies`, do 40 wiadomości; aplikacja musi być na kanale) i odpowiada **prywatnie, tylko osobie, która
+(`conversations.replies` stronami, do 1000 wiadomości; aplikacja musi być na kanale). Model dostaje do 40 wiadomości:
+dłuższy wątek skraca się w środku — zostaje pierwsza wiadomość (o czym jest wątek) i najnowsze (na czym stanął), a
+znacznik mówi, ile pominięto. Aplikacja odpowiada **prywatnie, tylko osobie, która
 kliknęła**: 2–4 zdania podsumowania oraz przyciski „Save decision” (gdy wątek stwierdza decyzję) i „Report it” (gdy
 opisuje problem), z polami wypełnionymi do poprawienia. Zapis dalej wymaga zatwierdzenia okna. To akcja
 wywołana przez człowieka, więc działa na każdym kanale z aplikacją, nie tylko z `DI_CHANNELS_WATCH`; wymaga
