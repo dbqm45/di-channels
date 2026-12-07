@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { handle, type Config, type Deps, type Request } from '../src/app.ts';
 import { slackSignature } from '../src/slack.ts';
 import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, parseSuggestion } from '../src/suggest.ts';
-import { MAX_MESSAGES, SUMMARIZE_CALLBACK, summarize, threadText } from '../src/thread.ts';
+import { MAX_MESSAGES, SUMMARIZE_CALLBACK, rootAndNewest, summarize, summaryText, threadText } from '../src/thread.ts';
 
 const SLACK = 'slack-signing-test';
 const NOW = new Date('2026-12-06T11:00:00Z');
@@ -14,13 +14,16 @@ const modelSays = (obj: unknown) => ({ content: [{ type: 'text', text: JSON.stri
 const FOUND = modelSays({ summary: 'The team compared two databases and chose Postgres; checkout also fails for expiring cards.', decision: { statement: 'Use Postgres for the ledger', why: 'Team knows it' }, problem: { title: 'Checkout fails', who: 'Customers', cannot: 'Finish the order', impact: 'Lost orders' } });
 const REPLIES = { ok: true, messages: [{ user: 'U1', text: 'Postgres or MySQL for the ledger?', ts: '1.1' }, { user: 'U2', text: 'We decided: Postgres, the team knows it', ts: '1.2' }, { bot_id: 'B1', text: 'bot noise', ts: '1.3' }] };
 
-function world(opts: { replies?: unknown; model?: { status: number; body: unknown } | 'down' } = {}) {
+function world(opts: { replies?: unknown | ((form: URLSearchParams) => unknown); model?: { status: number; body: unknown } | 'down' } = {}) {
   const sent: { url: string; body: string }[] = [];
   const logs: string[] = [];
   const work: Promise<unknown>[] = [];
   const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
     sent.push({ url: String(url), body: String(init?.body ?? '') });
-    if (String(url).endsWith('/conversations.replies')) return new Response(JSON.stringify(opts.replies ?? REPLIES), { status: 200 });
+    if (String(url).endsWith('/conversations.replies')) {
+      const replies = typeof opts.replies === 'function' ? opts.replies(new URLSearchParams(String(init?.body ?? ''))) : (opts.replies ?? REPLIES);
+      return new Response(JSON.stringify(replies), { status: 200 });
+    }
     if (String(url).startsWith('https://api.anthropic.com/')) {
       if (opts.model === 'down') throw new Error('offline');
       const m = opts.model ?? { status: 200, body: FOUND };
@@ -63,6 +66,36 @@ describe('the summary', () => {
     assert.equal(await summarize(link({}, 500), 'x'), null);
     assert.equal(await summarize(link({ content: [{ type: 'text', text: 'sure' }] }), 'x'), null);
     assert.equal(await summarize(link(modelSays({ decision: { statement: 'D' } })), 'x'), null);
+  });
+});
+
+describe('a long thread for the summary', () => {
+  const thread = (n: number, text = (i: number) => `message ${i}`) => Array.from({ length: n }, (_, i) => ({ user: `U0P${i}`, ts: `${1700000000 + i * 10}.000100`, text: text(i) }));
+  const froms = (t: string) => [...t.matchAll(/<message from="(U0P\d+)">/g)].map((m) => m[1]);
+
+  it('a thread that fits is sent whole, without a mark', () => {
+    const t = summaryText(thread(12));
+    assert.equal(froms(t).length, 12);
+    assert.doesNotMatch(t, /skipped/);
+  });
+  it('a longer one keeps the first message and the newest, and says how many were left out between', () => {
+    const t = summaryText(thread(100));
+    const lines = t.split('\n');
+    assert.equal(froms(t).length, MAX_MESSAGES);
+    assert.equal(froms(t)[0], 'U0P0');
+    assert.equal(lines[1], `<skipped messages="${100 - MAX_MESSAGES}"/>`);
+    assert.deepEqual(froms(t).slice(1), Array.from({ length: MAX_MESSAGES - 1 }, (_, i) => `U0P${100 - MAX_MESSAGES + 1 + i}`));
+  });
+  it('long messages reach the size limit before the count, the mark included', () => {
+    const t = summaryText(thread(60, (i) => `${i}: ${'y'.repeat(700)}`));
+    assert.ok(t.length <= 9000, String(t.length));
+    assert.equal(froms(t).at(-1), 'U0P59');
+    assert.match(t, /<skipped messages="\d+"\/>/);
+  });
+  it('leaves out bots, repeats across pages and messages from the reply on', () => {
+    const msgs = [...thread(5), { bot_id: 'B', text: 'noise', ts: '1700000001.000100' }, thread(5)[2]!];
+    assert.equal(rootAndNewest(msgs, { max: 40 }).kept.length, 5);
+    assert.deepEqual(rootAndNewest(msgs, { max: 40, before: thread(5)[3]!.ts }).kept.map((m) => m.user), ['U0P0', 'U0P1', 'U0P2']);
   });
 });
 
@@ -135,5 +168,40 @@ describe('Summarize thread in Slack', () => {
     await w.settle();
 
     assert.deepEqual(answers(w)[0].blocks[1].elements.map((e: any) => e.action_id), [SUGGEST_DISMISS_ACTION]);
+  });
+
+  it('reads a long thread page by page and sends the model its first message and the newest', async () => {
+    const all = Array.from({ length: 120 }, (_, i) => ({ user: `U0P${i}`, ts: `${1700000000 + i * 10}.000100`, text: i === 0 ? 'Should we move the nightly batch?' : `Point ${i}` }));
+    const pages: URLSearchParams[] = [];
+    const w = world({
+      replies: (form: URLSearchParams) => {
+        pages.push(form);
+        const from = Number(form.get('cursor') ?? 0);
+        return { ok: true, messages: all.slice(from, from + 50), ...(from + 50 < all.length && { response_metadata: { next_cursor: String(from + 50) } }) };
+      },
+    });
+    await handle(signed(shortcut({ ts: all[7]!.ts, thread_ts: all[0]!.ts })), cfg, w.deps);
+    await w.settle();
+    const model = JSON.parse(w.sent.find((s) => s.url.startsWith('https://api.anthropic.com/'))!.body).messages[0].content as string;
+    const froms = [...model.matchAll(/<message from="(U0P\d+)">/g)].map((m) => m[1]);
+
+    assert.equal(pages.length, 3);
+    assert.deepEqual(pages.map((p) => [p.get('ts'), p.get('cursor'), p.get('latest')]), [[all[0]!.ts, null, null], [all[0]!.ts, '50', null], [all[0]!.ts, '100', null]]);
+    assert.equal(froms[0], 'U0P0');
+    assert.equal(froms.at(-1), 'U0P119', 'the newest message, not the one the shortcut was used on');
+    assert.match(model, new RegExp(`<skipped messages="${120 - MAX_MESSAGES}"/>`));
+    assert.match(answers(w)[0].blocks[0].text.text, /Summary:/);
+  });
+
+  it('a page that fails after the first summarizes what was read; a first page that fails says so', async () => {
+    const part = world({ replies: (form: URLSearchParams) => (form.get('cursor') ? { ok: false, error: 'ratelimited' } : { ...REPLIES, response_metadata: { next_cursor: 'next' } }) });
+    await handle(signed(shortcut()), cfg, part.deps);
+    await part.settle();
+    assert.match(answers(part)[0].blocks[0].text.text, /Summary:/);
+
+    const none = world({ replies: { ok: false, error: 'ratelimited' } });
+    await handle(signed(shortcut()), cfg, none.deps);
+    await none.settle();
+    assert.match(answers(none)[0].text, /could not read/);
   });
 });
