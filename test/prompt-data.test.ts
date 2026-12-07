@@ -56,5 +56,13 @@ describe('AN5: Slack text in the model prompt', () => {
     }) as typeof fetch;
     await summarize({ apiKey: 'k', model: 'm', fetch: fakeFetch }, '<message from="U1">hi</message>');
     assert.match(threadSystem, /Only the app writes the tags/);
+    let replySystem = '';
+    const replyFetch = (async (_url: string | URL, init?: RequestInit) => {
+      replySystem = JSON.parse(String(init?.body)).system;
+      return new Response('{}', { status: 500 });
+    }) as typeof fetch;
+    await classify({ apiKey: 'k', model: 'm', fetch: replyFetch }, 'Agreed', '<message from="U1">hi</message>');
+    assert.match(replySystem, /reply in a thread/);
+    assert.match(replySystem, /Only the app writes the tags/);
   });
 });

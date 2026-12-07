@@ -4,7 +4,7 @@ import { handle, type Config, type Deps, type Request } from '../src/app.ts';
 import { configFrom } from '../src/config.ts';
 import { REPORT_MODAL } from '../src/report.ts';
 import { slackSignature } from '../src/slack.ts';
-import { SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeProblem, parseSuggestion, suggestionBlocks } from '../src/suggest.ts';
+import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, looksLikeDecision, looksLikeProblem, parseSuggestion, suggestionBlocks } from '../src/suggest.ts';
 
 const SLACK = 'slack-signing-test';
 const NOW = new Date('2026-12-06T09:30:00Z');
@@ -22,7 +22,7 @@ const modelSays = (obj: unknown) => ({ content: [{ type: 'text', text: JSON.stri
 const PROBLEM = modelSays({ kind: 'problem', title: 'Checkout fails with an expiring card', who: 'Customers', cannot: 'Finish the order', impact: 'Lost orders' });
 
 interface Sent { url: string; body: string }
-function world(model: { status: number; body: unknown } | 'down' = { status: 200, body: PROBLEM }) {
+function world(model: { status: number; body: unknown } | 'down' = { status: 200, body: PROBLEM }, replies: unknown = { ok: true, messages: [] }) {
   const sent: Sent[] = [];
   const logs: string[] = [];
   const work: Promise<unknown>[] = [];
@@ -32,6 +32,7 @@ function world(model: { status: number; body: unknown } | 'down' = { status: 200
       if (model === 'down') throw new Error('offline');
       return new Response(JSON.stringify(model.body), { status: model.status });
     }
+    if (String(url) === 'https://slack.com/api/conversations.replies') return new Response(JSON.stringify(replies), { status: 200 });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }) as typeof fetch;
   const deps: Deps = { fetch: fakeFetch, now: () => NOW, defer: (w) => void work.push(w), log: (m) => void logs.push(m), seen: new Set() };
@@ -48,6 +49,14 @@ describe('the gate', () => {
     assert.ok(looksLikeProblem('Klienci nie mogą dokończyć zamówienia, płatność wywala błąd'));
     assert.ok(!looksLikeProblem('cannot'));
     assert.ok(!looksLikeProblem('Lunch at noon, who is coming along with us today?'));
+  });
+  it('lets a short agreement through only as a reply in a thread', () => {
+    for (const t of ["Agreed, let's do that.", 'OK, zgoda', 'Robimy tak.']) {
+      assert.ok(looksLikeDecision(t, true), t);
+      assert.ok(!looksLikeCandidate(t), t);
+    }
+    assert.ok(!looksLikeDecision('Thanks!', true));
+    assert.ok(!looksLikeDecision('ok', true));
   });
 });
 
@@ -138,6 +147,68 @@ describe('a message in a watched channel', () => {
     await post(w, message(), { ...cfg, suggest: undefined });
     await w.settle();
     assert.equal(w.sent.length, 0);
+  });
+});
+
+describe('a reply in a thread', () => {
+  const ROOT = '1700000000.000100';
+  const REPLY = '1700000100.000300';
+  const thread = { ok: true, messages: [
+    { user: 'U0ANNA', ts: ROOT, text: 'Proposal: accept cards expiring this month until the end of the month, the bank allows it' },
+    { user: 'U0PIOTR', ts: '1700000050.000200', text: 'Fine by me, fewer lost orders' },
+    { bot_id: 'B1', ts: '1700000060.000250', text: 'a bot line' },
+    { user: 'U012AB3CD', ts: REPLY, text: "Agreed, let's do that." },
+    { user: 'U0LATER', ts: '1700000200.000400', text: 'A later message, not context' },
+  ] };
+  const DECISION = modelSays({ kind: 'decision', statement: 'Accept cards expiring this month until the end of the month', why: 'The bank allows it; fewer lost orders' });
+  const reply = (text = "Agreed, let's do that.") => message({ text, ts: REPLY, thread_ts: ROOT });
+
+  it('is judged with the earlier messages of its thread, and the suggestion carries the decision the thread reached', async () => {
+    const w = world({ status: 200, body: DECISION }, thread);
+    await post(w, reply());
+    await w.settle();
+    const read = new URLSearchParams(calls(w, 'https://slack.com/api/conversations.replies')[0]!.body);
+    const model = JSON.parse(calls(w, 'https://api.anthropic.com')[0]!.body);
+    const content: string = model.messages[0].content;
+    const [ephemeral] = calls(w, 'https://slack.com/api/chat.postEphemeral').map((s) => JSON.parse(s.body));
+    const button = ephemeral.blocks[1].elements[0];
+
+    assert.equal(read.get('channel'), 'C0WATCH');
+    assert.equal(read.get('ts'), ROOT);
+    assert.match(model.system, /reply in a thread/);
+    assert.match(content, /^<thread>\n<message from="U0ANNA">Proposal: accept cards/);
+    assert.match(content, /<message from="U0PIOTR">Fine by me/);
+    assert.ok(!content.includes('a bot line') && !content.includes('A later message'), 'only people, only before the reply');
+    assert.match(content, /<\/thread>\n<message>\nAgreed, let's do that\.\n<\/message>$/);
+    assert.equal(ephemeral.thread_ts, ROOT);
+    assert.equal(button.action_id, SUGGEST_DECISION_ACTION);
+    assert.equal(JSON.parse(button.value).decision.statement, 'Accept cards expiring this month until the end of the month');
+    assert.ok(w.logs.includes('suggestion (decision, from the thread): shown to the author'));
+    assert.ok(w.logs.every((l) => !l.includes('cards') && !l.includes('Agreed')), 'the log never holds the thread');
+  });
+
+  it('a short reply is not judged when the thread cannot be read; a full message still is, alone', async () => {
+    const short = world({ status: 200, body: DECISION }, { ok: false, error: 'not_in_channel' });
+    await post(short, reply());
+    await short.settle();
+    assert.equal(calls(short, 'https://api.anthropic.com').length, 0);
+    assert.ok(short.logs.includes('suggestion: a short reply without its thread, not judged'));
+
+    const full = world({ status: 200, body: PROBLEM }, { ok: false, error: 'not_in_channel' });
+    await post(full, reply(TEXT));
+    await full.settle();
+    const model = JSON.parse(calls(full, 'https://api.anthropic.com')[0]!.body);
+    assert.doesNotMatch(model.messages[0].content, /<thread>/);
+    assert.equal(calls(full, 'https://slack.com/api/chat.postEphemeral').length, 1);
+  });
+
+  it('a message outside a thread (or the thread root) never reads the thread', async () => {
+    const w = world();
+    await post(w, message({ thread_ts: '1700000000.000100' }));
+    await post(w, message({ ts: '1700000300.000500' }));
+    await w.settle();
+    assert.equal(calls(w, 'https://slack.com/api/conversations.replies').length, 0);
+    assert.equal(calls(w, 'https://api.anthropic.com').length, 2);
   });
 });
 

@@ -5,7 +5,9 @@ import { DATA_RULE, asPromptData } from './prompt-data.ts';
  * checked by a model, and only the author of that message gets a private "Report it?" with the fields prefilled.
  * Nothing is recorded by this module: the person opens the same "Report a problem" window, edits it and presses Report.
  *
- * What leaves the app: the text of one message, to the model API, for watched channels only. It is never logged.
+ * A reply in a thread is judged with the earlier messages of its thread as context, so "Agreed, let's do that" becomes
+ * the decision the thread reached. What leaves the app: the text of that message and, for a reply, of at most
+ * CONTEXT_MESSAGES earlier messages of its thread, to the model API, for watched channels only. It is never logged.
  */
 export interface ClassifierLink {
   apiKey: string;
@@ -34,13 +36,20 @@ export interface DecisionDraft {
 /** A cheap gate before the model: a long enough message with words that name a failure or a block. */
 const SIGNAL = /\b(can'?t|cannot|unable|broken|fails?|failing|failed|blocked|blocker|crash(es|ed)?|not working|doesn'?t work|error|bug|nie mog\w*|nie dzia\w*|nie da si\w*|błąd|blad|blokuj\w*|zablokowan\w*|pada|wywala\w*|zepsut\w*)\b/i;
 const DECISION_SIGNAL = /\b(we('ve| have)? (decided|agreed)|decision:?|decided|agreed|let'?s (go|stick) with|going with|we('ll| will) go with|ustali\w*|zdecydowa\w*|decyduj\w*|decyzja|postanowi\w*|idziemy w|przyjmujemy|wybieramy)\b/i;
+/** A short reply that agrees to what the thread proposed: a decision only with the thread around it. */
+const AGREEMENT_SIGNAL = /\b(agreed|deal|sounds good|let'?s do (it|that|this)|ok(ay)?,? (go|do it|ship it)|go ahead|approved|zgoda|zgadzam si\w*|robimy|niech będzie|niech bedzie|lecimy z tym|akceptuj\w*|zatwierdzam)\b/i;
 export const MIN_LENGTH = 25;
+/** A reply in a thread may be this short: the thread says what it agrees to. */
+export const MIN_REPLY_LENGTH = 6;
 export const MAX_LENGTH = 2000;
+/** Earlier messages of the thread sent with a reply, the newest kept. */
+export const CONTEXT_MESSAGES = 20;
 
 export const looksLikeProblem = (text: string): boolean => text.trim().length >= MIN_LENGTH && SIGNAL.test(text);
-export const looksLikeDecision = (text: string): boolean => text.trim().length >= MIN_LENGTH && DECISION_SIGNAL.test(text);
-/** Either gate: the model then says which kind it is, or neither. */
-export const looksLikeCandidate = (text: string): boolean => looksLikeProblem(text) || looksLikeDecision(text);
+export const looksLikeDecision = (text: string, inThread = false): boolean =>
+  inThread ? text.trim().length >= MIN_REPLY_LENGTH && (DECISION_SIGNAL.test(text) || AGREEMENT_SIGNAL.test(text)) : text.trim().length >= MIN_LENGTH && DECISION_SIGNAL.test(text);
+/** Either gate: the model then says which kind it is, or neither. A reply in a thread also passes with a short agreement. */
+export const looksLikeCandidate = (text: string, inThread = false): boolean => looksLikeProblem(text) || looksLikeDecision(text, inThread);
 
 const SYSTEM = `You read one chat message. Decide whether it reports a problem, states a decision, or neither.
 Answer with one JSON object and nothing else.
@@ -55,18 +64,37 @@ A decision (the message says that something was decided or agreed, not that it i
 - why: the reason the message gives; if it gives none, "Not stated".
 Use the message's own words and language. Never add facts the message does not contain. ${DATA_RULE}`;
 
+const SYSTEM_IN_THREAD = `You read one chat message, a reply in a thread, in <message>. The earlier messages of that thread are in <thread>, each in <message from="user"> tags, oldest first, for context only.
+Decide whether the reply reports a problem, states a decision, or neither. Judge the reply, not the earlier messages: a problem or decision only discussed earlier and not taken up by the reply is "none".
+Answer with one JSON object and nothing else.
+Neither (a question, a joke, a status, a discussion, a proposal still open, an objection): {"kind": "none"}
+A problem (the reply says someone cannot do something, or something fails, with some effect): {"kind": "problem", "title": "...", "who": "...", "cannot": "...", "impact": "..."}
+- title: what is wrong, one line, at most 120 characters.
+- who: who has the problem, as the reply or the thread says; if neither says, "Unknown".
+- cannot: the action that fails, not a proposed fix.
+- impact: the effect, as the reply or the thread says; if neither says, "Not stated".
+A decision (the reply says that something was decided or agreed, or agrees to a proposal made earlier in the thread, e.g. "Agreed, let's do that"; not that it is being considered): {"kind": "decision", "statement": "...", "why": "..."}
+- statement: what was decided, one sentence, complete without the thread: for an agreement, the proposal it agrees to, as the thread words it.
+- why: the reason the reply or the thread gives; if none, "Not stated".
+Use the messages' own words and language. Never add facts the messages do not contain. ${DATA_RULE}`;
+
 const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 export type Classified = ({ kind: 'problem' } & Candidate) | ({ kind: 'decision' } & DecisionDraft);
 
-/** The model's reading of one message, or null for "neither", a failure, or an answer that cannot be used. */
-export async function classify(link: ClassifierLink, text: string): Promise<Classified | null> {
+/**
+ * The model's reading of one message, or null for "neither", a failure, or an answer that cannot be used. `thread` is
+ * the earlier messages of the message's thread as `threadText()` builds them (a reply), judged as context only.
+ */
+export async function classify(link: ClassifierLink, text: string, thread?: string): Promise<Classified | null> {
+  const message = `<message>\n${asPromptData(text.slice(0, MAX_LENGTH))}\n</message>`;
+  const content = thread ? `<thread>\n${thread}\n</thread>\n${message}` : message;
   let res: Response;
   try {
     res = await (link.fetch ?? fetch)('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': link.apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: link.model, max_tokens: 500, system: SYSTEM, messages: [{ role: 'user', content: `<message>\n${asPromptData(text.slice(0, MAX_LENGTH))}\n</message>` }] }),
+      body: JSON.stringify({ model: link.model, max_tokens: 500, system: thread ? SYSTEM_IN_THREAD : SYSTEM, messages: [{ role: 'user', content }] }),
       redirect: 'manual',
       signal: AbortSignal.timeout(link.timeoutMs ?? 10_000),
     });
