@@ -1,6 +1,6 @@
 {
   "name": "di-channels",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "description": "DI Channels: the Delivery Intelligence Suite in chat apps (Slack first)",
   "type": "module",
