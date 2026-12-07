@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.13] - 2026-12-07
+
+### Added
+
+- **slack:** summarize a long thread from its first and newest messages (#29)
+
 ## [0.1.12] - 2026-12-07
 
 ### Added
