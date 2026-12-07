@@ -1,5 +1,5 @@
 import { askDefinition, type AskResult, type ChannelQuestion, type DefinitionLink } from './definition.ts';
-import { deliverAt, parseWaiting, pdiSignatureProblem, waitingText, type WaitingConfig } from './waiting.ts';
+import { deliverAt, parseWaiting, pdiSignatureProblem, waitingText, type Waiting, type WaitingConfig } from './waiting.ts';
 import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from './suite.ts';
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
 import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
@@ -437,13 +437,38 @@ function pdiBody(req: Request, cfg: Config, deps: Deps): { json: unknown } | { r
   }
 }
 
-/** pdi → a direct message to the approver (step 17). */
+/** The Slack users of the people pdi named in `to` (N1); empty without the suite link or when none is in Slack. */
+async function deciders(w: Waiting, cfg: Config, deps: Deps): Promise<string[]> {
+  if (!w.to || !cfg.suite || !deps.slackUserOf) return [];
+  const users: string[] = [];
+  for (const person of w.to) {
+    const user = await deps.slackUserOf(person);
+    if (user && !users.includes(user)) users.push(user);
+  }
+  return users;
+}
+
+/** pdi → a direct message to who decides: the people in `to` found in Slack, else the approver (step 17, N1). */
 async function waiting(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const w = parseWaiting(got.json);
   if (typeof w === 'string') return { status: 400, body: { detail: w } };
   if (deps.seen?.has(w.id)) return ok({ delivered: 'duplicate' });
+  const named = await deciders(w, cfg, deps);
+  if (named.length > 0) {
+    let at: Date | undefined;
+    for (const user of named) {
+      if (deps.seen?.has(`${w.id}:${user}`)) continue; // a retry after a partial failure reaches only the rest
+      const one = await directMessage(cfg, deps, user, waitingText(w), `waiting ${w.item}`);
+      if (!one.ok) return { status: 502, body: { detail: one.detail } };
+      deps.seen?.add(`${w.id}:${user}`);
+      at = one.at ?? at;
+    }
+    deps.seen?.add(w.id);
+    deps.log(`waiting ${w.item} (${w.stage}) to ${named.length} named: ${at ? `scheduled for ${at.toISOString()}` : 'sent'}`);
+    return ok({ delivered: at ? 'scheduled' : 'now', to: named.length, ...(at && { at: at.toISOString() }) });
+  }
   const sent = await directMessage(cfg, deps, cfg.waiting!.approver, waitingText(w), `waiting ${w.item}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
   deps.seen?.add(w.id);
