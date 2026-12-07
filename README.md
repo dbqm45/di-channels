@@ -155,9 +155,13 @@ cp .env.example .env     # uzupełnij klucze
 docker compose up -d --build
 ```
 
-- **Jedna replika.** Znaczniki „już wysłane” (ponowne zdarzenie od pdi) i pamięć podręczna osób są w pamięci
-  procesu: po restarcie ponowne wysłanie tego samego zdarzenia przez pdi przejdzie drugi raz, a druga replika nie
-  wie o pierwszej.
+- **Znaczniki „już wysłane”** (ponowne zdarzenie od pdi, powtórzone zdarzenie Slacka) są w katalogu
+  `DI_CHANNELS_STATE_DIR` (w obrazie `/data`, w `compose.yaml` wolumen `state`): pusty plik na znacznik, nazwany
+  skrótem SHA-256 klucza, więc bez identyfikatorów jawnym tekstem; starsze niż 14 dni usuwa proces co 6 godzin.
+  Przetrwają restart, a kilka replik montujących ten sam wolumen nie wyśle tej samej wiadomości drugi raz (zostaje
+  wąskie okno, gdy dwie repliki dostaną to samo zdarzenie w tej samej chwili; pdi ponawia dopiero po błędzie).
+  Bez tej zmiennej znaczniki są w pamięci procesu (do 50 000) i znikają przy restarcie. Pamięć podręczna osób i stan
+  połączenia ze Slackiem dla Admin Console zostają w pamięci każdej repliki osobno.
 - **Zatrzymanie:** SIGTERM kończy trwające żądania i zamyka proces (najwyżej 5 s), więc `docker stop` nie czeka na
   zabicie po 10 s.
 - `test/container.test.ts` pilnuje, że obraz nie potrzebuje instalacji zależności; CI buduje obraz przy każdym PR,

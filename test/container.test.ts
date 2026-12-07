@@ -35,4 +35,11 @@ describe('container image', () => {
     assert.match(compose, /"127\.0\.0\.1:\$\{DI_CHANNELS_PORT:-3100\}:3100"/);
     assert.match(compose, /env_file: \.env/);
   });
+
+  it('keeps the delivery marks in a volume the unprivileged user can write', () => {
+    assert.match(dockerfile, /^RUN mkdir \/data && chown node:node \/data$/m);
+    assert.match(dockerfile, /^ENV DI_CHANNELS_STATE_DIR=\/data$/m);
+    assert.ok(dockerfile.indexOf('chown node:node /data') < dockerfile.indexOf('USER node'));
+    assert.match(compose, /- state:\/data/);
+  });
 });

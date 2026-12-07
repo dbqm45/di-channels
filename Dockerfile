@@ -5,6 +5,10 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json ./
 COPY src ./src
+# The "already delivered" marks (src/marks.ts): mount a volume here so they outlive the container; every replica
+# mounts the same one.
+RUN mkdir /data && chown node:node /data
+ENV DI_CHANNELS_STATE_DIR=/data
 USER node
 ENV PORT=3100
 EXPOSE 3100

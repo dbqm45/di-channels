@@ -3,12 +3,28 @@ import { handle, type Response } from './app.ts';
 import { configFrom } from './config.ts';
 import { slackUsers, suitePeople } from './suite.ts';
 import { trackSlack, type SlackHealth } from './connections.ts';
+import { fileMarks, memoryMarks, stateDir, type Marks } from './marks.ts';
 
 const MAX_BODY = 64 * 1024;
 
 const cfg = configFrom(process.env);
-const seen = new Set<string>();
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
+const dir = process.env.DI_CHANNELS_STATE_DIR?.trim() ? stateDir(process.env.DI_CHANNELS_STATE_DIR) : undefined;
+const shared = dir ? fileMarks(dir, { now: () => new Date(), log }) : undefined;
+const seen: Marks = shared ?? memoryMarks();
+const SWEEP_MS = 6 * 3_600_000;
+const sweep = () => {
+  try {
+    const removed = shared?.sweep() ?? 0;
+    if (removed) log(`marks: removed ${removed} older than the kept days`);
+  } catch (e) {
+    log(`marks: sweep failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+  }
+};
+if (shared) {
+  sweep();
+  setInterval(sweep, SWEEP_MS).unref();
+}
 const slackHealth: SlackHealth = {};
 const fetchTracked = trackSlack(fetch, slackHealth, () => new Date());
 const suitePerson = cfg.suite && suitePeople(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log, slackBotToken: cfg.slackBotToken });
@@ -46,6 +62,7 @@ const server = createServer((req, res) => {
 const port = Number(process.env.PORT ?? 3100);
 server.listen(port, () => {
   log(`di-channels on :${port}`);
+  log(dir ? `delivery marks: in ${dir} (shared by replicas, kept over restarts)` : 'delivery marks: in memory (one replica; set DI_CHANNELS_STATE_DIR to keep them)');
   log(cfg.suite ? `suite person as author: on (di-identity ${cfg.suite.identityUrl})` : 'suite person as author: off (set SUITE_ISSUER, SUITE_CLIENT_SECRET and DI_IDENTITY_URL)');
   log(cfg.suiteConnections ? `connection state for the admin console: on (organization ${cfg.suiteConnections.organization})` : 'connection state for the admin console: off (set SUITE_CONNECTIONS_SECRET and SUITE_ORGANIZATION)');
   if (cfg.waiting) log(cfg.suite ? 'asked of you and personal digests: on' : 'asked of you and personal digests: off (needs the suite link); the approver digest is on');
