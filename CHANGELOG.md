@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.14] - 2026-12-08
+
+### Added
+
+- **settings:** let the suite console set the notification rules (#30)
+
 ## [0.1.13] - 2026-12-07
 
 ### Added
