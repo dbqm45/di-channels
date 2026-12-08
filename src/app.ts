@@ -4,9 +4,10 @@ import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
 import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
 import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, type DecisionState } from './decision.ts';
-import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
+import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, looksLikeDecision, looksLikeProblem, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
 import type { Marks } from './marks.ts';
+import { applied, checkUpdate, effective, noSettings, slackInstall, type EnvSettings, type SettingsStore } from './settings.ts';
 import { SUMMARIZE_CALLBACK, rootAndNewest, summarize, summaryText, threadText, type ThreadMessage } from './thread.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
@@ -24,13 +25,15 @@ export interface Config {
   /** DI Decision (pdi) receiving "Report a problem" (`problem.reported`); without it the shortcut says it is not set up. */
   pdi?: PdiLink;
   /** Automatic suggestions in listed channels (needs `pdi`); without it Slack events are acknowledged and ignored. */
-  suggest?: { watch: string[]; classifier: ClassifierLink };
+  suggest?: { watch?: string[]; classifier: ClassifierLink };
   /** "Waiting for you" from DI Decision (step 17); without it POST /pdi/waiting is 404. */
   waiting?: WaitingConfig;
   /** The suite identity service, to send the suite person as the author (ADR 17); without it the Slack name. */
   suite?: SuiteLink;
   /** The admin console's question about the Slack connection (Connections step 1b); without it the route is 404. */
   suiteConnections?: SuiteConnections;
+  /** The admin console's reading and changing of the settings (AC4); without it the route is 404. */
+  suiteAdmin?: SuiteConnections;
 }
 
 export interface Request {
@@ -61,6 +64,8 @@ export interface Deps {
   slackUserOf?: FindSlackUser;
   /** What the last Slack API calls said (connections.ts `trackSlack`). */
   slackHealth?: SlackHealth;
+  /** The settings file (settings.ts); without it the defaults and the environment apply, and nothing can change them. */
+  settings?: SettingsStore;
 }
 
 /** How long the modal waits for the suite person before sending the question with the Slack name. */
@@ -90,6 +95,7 @@ export const outcome = (r: AskResult) => (r.ok ? (r.duplicate ? 'already added' 
 export async function handle(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   if (req.method === 'GET' && req.path === '/health') return ok({ ok: true });
   if (req.method === 'GET' && req.path === SUMMARY_PATH) return connections(req, cfg, deps);
+  if ((req.method === 'GET' || req.method === 'PUT') && req.path === SETTINGS_PATH) return channelsSettings(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/waiting') return waiting(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/asked') return asked(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/digest') return digest(req, cfg, deps);
@@ -118,6 +124,74 @@ function connections(req: Request, cfg: Config, deps: Deps): Response {
   const organization = organizationOf(req.query ?? '');
   if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' } };
   return ok(connectionsSummary({ organization, served: link.organization, health: deps.slackHealth ?? {}, channels: Object.keys(cfg.workspaces).length, now: deps.now() }));
+}
+
+export const SETTINGS_PATH = '/api/suite/channels-settings';
+
+/** What the environment sets: it wins over the settings file. */
+export function envSettings(cfg: Config): EnvSettings {
+  return {
+    ...(cfg.waiting?.timeZone && { quiet_hours: { from: 18, until: 8, weekends: true, time_zone: cfg.waiting.timeZone } }),
+    ...(cfg.waiting?.approver && { approver: cfg.waiting.approver }),
+    ...(cfg.suggest?.watch && { watch: cfg.suggest.watch }),
+  };
+}
+
+/** The settings in force now, read again for every message (a change in the console needs no restart). */
+const inForce = (cfg: Config, deps: Deps) => effective(envSettings(cfg), (deps.settings ?? noSettings()).read().settings).settings;
+
+/** The approver's Slack user: from DI_CHANNELS_APPROVER, else the settings' suite person found in Slack; null = nobody. */
+async function approverUser(cfg: Config, deps: Deps): Promise<string | null> {
+  if (cfg.waiting?.approver) return cfg.waiting.approver;
+  const person = inForce(cfg, deps).approver;
+  if (!person || !cfg.suite || !deps.slackUserOf) return null;
+  return deps.slackUserOf(person.id);
+}
+
+/**
+ * The admin console reads and changes the settings (AC4, contract 0.37.0 `channels-settings`), signed over
+ * `<METHOD>.<path with query>.<body>` with SUITE_ADMIN_SECRET. The answer is always the state in force.
+ */
+async function channelsSettings(req: Request, cfg: Config, deps: Deps): Promise<Response> {
+  const link = cfg.suiteAdmin;
+  if (!link) return { status: 404 };
+  const pathWithQuery = req.query ? `${req.path}?${req.query}` : req.path;
+  const problem = consoleSignatureProblem(link.secret, req.headers['x-di-timestamp'], `${req.method}.${pathWithQuery}.${req.body}`, req.headers['x-di-signature'], deps.now());
+  if (problem) {
+    deps.log(`refused a console request: ${problem}`);
+    return { status: 401 };
+  }
+  const organization = organizationOf(req.query ?? '');
+  if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' } };
+  if (organization !== link.organization) return { status: 404 };
+  const store = deps.settings ?? noSettings();
+  const env = envSettings(cfg);
+  if (req.method === 'PUT') {
+    if (!store.editable) return { status: 403, body: { error: store.reason } };
+    let body: unknown;
+    try {
+      body = JSON.parse(req.body);
+    } catch {
+      return { status: 400, body: { error: 'the body is not JSON' } };
+    }
+    const checked = checkUpdate(body, effective(env, {}).managed, { suite: !!cfg.suite, suggestions: !!cfg.suggest && !!cfg.pdi });
+    if (!('update' in checked)) return { status: checked.status, body: checked.body };
+    const old = store.read();
+    if (checked.update.base !== (old.updated_at ?? null)) return { status: 409, body: { error: 'the settings changed meanwhile: read them again' } };
+    store.write(applied(old, checked.update, deps.now()));
+    deps.log(`settings changed from the admin console: ${Object.keys(checked.update.settings).join(', ') || 'all defaults'}`);
+  }
+  const stored = store.read();
+  const { settings, managed } = effective(env, stored.settings);
+  return ok({
+    organization,
+    settings: { ...(stored.updated_at && { updated_at: stored.updated_at }), ...settings },
+    managed,
+    editable: store.editable,
+    ...(store.reason && { reason: store.reason }),
+    slack: await slackInstall(deps.fetch, cfg.slackBotToken),
+    history: stored.history,
+  });
 }
 
 const otherTeam = (cfg: Config, team: string | undefined) => !!cfg.slackTeam && team !== cfg.slackTeam;
@@ -170,7 +244,10 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   const m = e.event;
   if (m?.type !== 'message' || m.subtype || m.bot_id || !m.user || !m.text || !m.channel || !m.ts) return ok();
   const reply = !!m.thread_ts && m.thread_ts !== m.ts;
-  if (!cfg.suggest.watch.includes(m.channel) || !looksLikeCandidate(m.text, reply)) return ok();
+  const now = inForce(cfg, deps);
+  const on = now.suggestions;
+  const looks = (on.problems && looksLikeProblem(m.text)) || (on.decisions && looksLikeDecision(m.text, reply));
+  if (!now.watch.includes(m.channel) || !looks) return ok();
   const key = `suggest:${m.channel}:${m.ts}`;
   if (deps.seen?.has(key)) return ok();
   deps.seen?.add(key);
@@ -184,6 +261,7 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
       if (reply && thread === undefined && !looksLikeCandidate(text)) return deps.log('suggestion: a short reply without its thread, not judged');
       const found = await classify({ ...classifier, fetch: deps.fetch }, text, thread);
       if (!found) return deps.log('suggestion: nothing to suggest, or the model did not answer');
+      if (!(found.kind === 'decision' ? on.decisions : on.problems)) return deps.log(`suggestion: ${found.kind} suggestions are off`);
       const ref = found.kind === 'decision' ? { link, decision: { statement: found.statement, why: found.why }, at: { channel, ts } } : { link, candidate: { title: found.title, who: found.who, cannot: found.cannot, impact: found.impact } };
       const sent = await slackApi(deps, cfg.slackBotToken, 'chat.postEphemeral', { channel, user, thread_ts: threadTs, text: found.kind === 'decision' ? 'This looks like a decision. Save it to DI Decision?' : 'This looks like a problem. Report it to DI Decision?', blocks: suggestionBlocks(ref) });
       deps.log(sent.ok ? `suggestion (${found.kind}${thread ? ', from the thread' : ''}): shown to the author` : `suggestion: Slack refused it: ${sent.error ?? 'unknown'}`);
@@ -447,7 +525,7 @@ async function directMessage(cfg: Config, deps: Deps, user: string, text: string
     deps.log(`${label}: conversations.open failed: ${dm.error ?? 'no channel'}`);
     return { ok: false, detail: 'Slack did not open the direct message' };
   }
-  const later = deliverAt(deps.now(), cfg.waiting!.timeZone);
+  const later = deliverAt(deps.now(), inForce(cfg, deps).quiet_hours);
   const sent = later
     ? await slackApi(deps, cfg.slackBotToken, 'chat.scheduleMessage', { channel: dm.channel.id, text, post_at: Math.floor(later.getTime() / 1000) })
     : await slackApi(deps, cfg.slackBotToken, 'chat.postMessage', { channel: dm.channel.id, text });
@@ -505,7 +583,12 @@ async function waiting(req: Request, cfg: Config, deps: Deps): Promise<Response>
     deps.log(`waiting ${w.item} (${w.stage}) to ${named.length} named: ${at ? `scheduled for ${at.toISOString()}` : 'sent'}`);
     return ok({ delivered: at ? 'scheduled' : 'now', to: named.length, ...(at && { at: at.toISOString() }) });
   }
-  const sent = await directMessage(cfg, deps, cfg.waiting!.approver, waitingText(w), `waiting ${w.item}`);
+  const approver = await approverUser(cfg, deps);
+  if (!approver) {
+    deps.log(`waiting ${w.item} (${w.stage}): nobody to send it to (no approver set)`);
+    return ok({ delivered: 'no_approver' });
+  }
+  const sent = await directMessage(cfg, deps, approver, waitingText(w), `waiting ${w.item}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
   deps.seen?.add(w.id);
   deps.log(`waiting ${w.item} (${w.stage}): ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);
@@ -519,7 +602,7 @@ async function asked(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   if ('refused' in got) return got.refused;
   const a = parseAsked(got.json);
   if (typeof a === 'string') return { status: 400, body: { detail: a } };
-  const text = askedText(a, cfg.waiting!.timeZone);
+  const text = askedText(a, inForce(cfg, deps).quiet_hours.time_zone);
   const delivered: { person: string; status: string }[] = [];
   for (const person of a.people) {
     const user = await deps.slackUserOf(person);
@@ -549,11 +632,11 @@ async function digest(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   if (digestEmpty(d)) return ok({ delivered: 'empty' });
   if (deps.seen?.has(d.id)) return ok({ delivered: 'duplicate' });
   let user: string | null;
-  if ('approver' in d.to) user = cfg.waiting!.approver;
+  if ('approver' in d.to) user = await approverUser(cfg, deps);
   else if (!cfg.suite || !deps.slackUserOf) return { status: 404 };
   else user = await deps.slackUserOf(d.to.person);
   if (!user) return ok({ delivered: 'not_in_slack' });
-  const sent = await directMessage(cfg, deps, user, digestText(d, cfg.waiting!.timeZone), `digest ${d.day}`);
+  const sent = await directMessage(cfg, deps, user, digestText(d, inForce(cfg, deps).quiet_hours.time_zone), `digest ${d.day}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
   deps.seen?.add(d.id);
   deps.log(`digest ${d.day}: ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);

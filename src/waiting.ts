@@ -1,10 +1,11 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { QuietHours } from './settings.ts';
 
 /**
  * "Waiting for you" from DI Decision (pdi, step 17 / CH2): `POST /pdi/waiting`, signed like pdi's other messages
  * (`X-PDI-Signature: v1=<hex HMAC-SHA256(PDI_CHANNELS_SIGNING_SECRET, "<X-PDI-Timestamp>.<raw body>")>`, 5 minutes).
- * The approver gets a direct message; inside quiet hours (operating model OM1: 18:00–8:00 and weekends) Slack holds
- * it until 8:00 of the next working day (chat.scheduleMessage), so nothing is queued here.
+ * The approver gets a direct message; inside quiet hours (the settings, by default 18:00–8:00 and weekends) Slack
+ * holds it until the quiet ends (chat.scheduleMessage), so nothing is queued here.
  *
  * N1 (pdi's operating model in configuration, OM3): pdi may name who decides the item in `to` (suite person ids: the
  * decider of the decision type, and the deputy during an absence or after the deadline). With the suite link each of
@@ -12,10 +13,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  */
 export interface WaitingConfig {
   secret: string;
-  /** Slack user id of the approver (OM1: one approver, no deputy). */
-  approver: string;
-  /** IANA time zone of the quiet hours; Europe/Warsaw by default. */
-  timeZone: string;
+  /** Slack user id of the approver from DI_CHANNELS_APPROVER (it wins over the settings' approver). */
+  approver?: string;
+  /** IANA time zone from DI_CHANNELS_TIMEZONE: the quiet hours are then 18:00–8:00 and weekends there, fixed. */
+  timeZone?: string;
 }
 
 export const STAGES = ['new', 'reminder', 'due_today', 'overdue', 'paused', 'review'] as const;
@@ -42,8 +43,6 @@ export const MAX_TO = 5;
 const PERSON = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const PDI_TOLERANCE_SECONDS = 300;
-export const QUIET_FROM = 18;
-export const QUIET_UNTIL = 8;
 
 export const pdiSignature = (secret: string, timestamp: string, body: string) => `v1=${createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')}`;
 
@@ -148,15 +147,23 @@ function offsetMinutes(at: Date, timeZone: string): number {
   return Math.round((Date.UTC(l.year, l.month - 1, l.day, l.hour, l.minute) - Math.floor(at.getTime() / 60000) * 60000) / 60000);
 }
 
-/** Null inside working hours (send now); else the instant of 8:00 local time on the next working day. */
-export function deliverAt(now: Date, timeZone: string): Date | null {
-  const l = localTime(now, timeZone);
-  const working = l.weekday <= 5 && l.hour >= QUIET_UNTIL && l.hour < QUIET_FROM;
-  if (working) return null;
-  // The first day from today (before 8:00) or tomorrow on that is Monday–Friday.
-  let days = l.weekday <= 5 && l.hour < QUIET_UNTIL ? 0 : 1;
-  while (((l.weekday - 1 + days) % 7) + 1 > 5) days++;
-  const noonUtc = new Date(Date.UTC(l.year, l.month - 1, l.day + days, 12));
-  const target = Date.UTC(l.year, l.month - 1, l.day + days, QUIET_UNTIL) - offsetMinutes(noonUtc, timeZone) * 60000;
-  return new Date(target);
+/** Whether a local hour of a weekday (1 = Monday) is quiet. */
+export function quietAt(q: QuietHours, weekday: number, hour: number): boolean {
+  if (q.weekends && weekday > 5) return true;
+  if (q.from === q.until) return false;
+  return q.from > q.until ? hour >= q.from || hour < q.until : hour >= q.from && hour < q.until;
+}
+
+/** Null outside quiet hours (send now); else the instant the quiet ends: the next full local hour that is not quiet. */
+export function deliverAt(now: Date, q: QuietHours): Date | null {
+  const l = localTime(now, q.time_zone);
+  if (!quietAt(q, l.weekday, l.hour)) return null;
+  for (let step = 1; step <= 8 * 24; step++) {
+    const days = Math.floor((l.hour + step) / 24);
+    const h = (l.hour + step) % 24;
+    if (quietAt(q, ((l.weekday - 1 + days) % 7) + 1, h)) continue;
+    const noonUtc = new Date(Date.UTC(l.year, l.month - 1, l.day + days, 12));
+    return new Date(Date.UTC(l.year, l.month - 1, l.day + days, h) - offsetMinutes(noonUtc, q.time_zone) * 60000);
+  }
+  return null; // every hour quiet cannot happen (weekdays always keep one), but never hold a message for good
 }

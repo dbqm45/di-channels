@@ -106,7 +106,8 @@ Pytanie pojawia się na stronie historyjki w DI Definition z autorem „<nazwa> 
    PDI_CHANNELS_SIGNING_SECRET=<ciąg z punktu 3>
    DI_CHANNELS_APPROVER=U…
    ```
-   i ponownie `npm start`.
+   i ponownie `npm start`. Z Admin Console suity (ekran Channels) zatwierdzającego wybiera się zamiast tego w
+   ustawieniach; `DI_CHANNELS_APPROVER` wygrywa z nimi.
 5. **pdi:** w środowisku `pdi-receiver` (i konsoli, i serwera MCP):
    ```
    PDI_CHANNELS_URL=http://localhost:3100
@@ -200,7 +201,8 @@ zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from th
    subskrypcja zdarzenia `message.channels` i adres `https://PUBLIC_URL/slack/events`. Slack sprawdzi adres (odpowiedź
    na `url_verification`), więc usługa musi już działać. Potem **Reinstall to Workspace**.
 2. Dodaj aplikację do kanałów, które mają być obserwowane (`/invite @DI Suite`), i wpisz ich identyfikatory
-   w `DI_CHANNELS_WATCH` (kanał → Szczegóły → na dole „Channel ID”). Kanały prywatne nie są obsługiwane.
+   w ustawieniach (Admin Console → Channels) albo w `DI_CHANNELS_WATCH`, który z nimi wygrywa (kanał → Szczegóły → na
+   dole „Channel ID”). Kanały prywatne nie są obsługiwane.
 3. Ustaw `ANTHROPIC_API_KEY` (opcjonalnie `DI_CHANNELS_CLASSIFIER_MODEL`); „Report a problem” (§9) musi być skonfigurowane.
 4. Test: na obserwowanym kanale napisz np. „Klienci nie mogą dokończyć zamówienia, płatność wywala błąd”. Tylko Ty
    zobaczysz w wątku „This looks like a problem…”; **Report it** otwiera okno z wypełnionymi polami.
@@ -213,7 +215,7 @@ zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from th
 
 6. Podsumowanie wątku: **⋮ → Summarize thread** na wiadomości w wątku, na kanale, na którym jest aplikacja. Odpowiedź widzi
    tylko klikający. Gdy aplikacji nie ma na kanale, dostaniesz prośbę o zaproszenie jej (`/invite @DI Suite`).
-   Wymaga `ANTHROPIC_API_KEY` i `DI_CHANNELS_WATCH` (konfiguracja propozycji jest wspólna).
+   Wymaga `ANTHROPIC_API_KEY`.
 
 Do modelu idzie tekst wiadomości z obserwowanego kanału (propozycje; dla odpowiedzi w wątku także do 20 wcześniejszych
 wiadomości wątku) albo całego wątku po kliknięciu „Summarize thread”; powiedz o tym zespołowi przed włączeniem.
@@ -236,7 +238,8 @@ wiadomości wątku) albo całego wątku po kliknięciu „Summarize thread”; p
 | `waiting …: Slack refused the message: missing_scope` | brak `chat:write`/`im:write` albo aplikacja niezainstalowana ponownie po ich dodaniu |
 | `Slack user for a suite person not found: di-identity refused: this client may not read e-mails` | di-identity bez `email: true` dla `di-channels` albo stara wersja bez `GET /api/people/<sub>` (punkt 8) |
 | `Slack user for a suite person not found: no Slack user with the suite e-mail` | osoba ma w Slacku inny adres niż w suicie; pdi pokaże ją jako „not reachable in Slack” |
-| na starcie: `… go together` | ustawiony tylko jeden z `PDI_CHANNELS_SIGNING_SECRET`, `DI_CHANNELS_APPROVER` |
+| na starcie: `DI_CHANNELS_APPROVER needs PDI_CHANNELS_SIGNING_SECRET` | zatwierdzający bez sekretu pdi |
+| `waiting …: nobody to send it to (no approver set)` | pdi nie podał `to` (albo nikogo z listy nie ma w Slacku), a zatwierdzającego nie ustawiono (Admin Console → Channels albo `DI_CHANNELS_APPROVER`) |
 | na starcie: `… is not set` | brak zmiennej o tej nazwie w `.env` (albo brak pliku `.env` w katalogu, z którego uruchamiasz `npm start`) |
 | autor „<imię z Google> (Slack)” | DI Definition w starszej wersji (punkt 7.5): `git pull` w ci_for_sdlc i restart |
 

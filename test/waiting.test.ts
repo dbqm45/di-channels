@@ -6,6 +6,7 @@ import { deliverAt, parseWaiting, pdiSignature, waitingText } from '../src/waiti
 
 const PDI = 'pdi-channels-test';
 const TZ = 'Europe/Warsaw';
+const QUIET = { from: 18, until: 8, weekends: true, time_zone: TZ };
 
 const cfg: Config = {
   slackSigningSecret: 'slack',
@@ -105,11 +106,11 @@ describe('waiting for you (step 17)', () => {
   });
 
   it('WT-07: quiet hours, weekends and the time zone', () => {
-    assert.equal(deliverAt(new Date('2026-11-23T06:30:00Z'), TZ)?.toISOString(), '2026-11-23T07:00:00.000Z'); // Mon 7:30 → 8:00 same day
-    assert.equal(deliverAt(new Date('2026-11-23T16:59:00Z'), TZ), null); // Mon 17:59 → now
-    assert.equal(deliverAt(new Date('2026-11-23T17:00:00Z'), TZ)?.toISOString(), '2026-11-24T07:00:00.000Z'); // Mon 18:00 → Tue 8:00
-    assert.equal(deliverAt(new Date('2026-11-28T10:00:00Z'), TZ)?.toISOString(), '2026-11-30T07:00:00.000Z'); // Sat → Mon
-    assert.equal(deliverAt(new Date('2026-07-04T10:00:00Z'), TZ)?.toISOString(), '2026-07-06T06:00:00.000Z'); // summer time: UTC+2
+    assert.equal(deliverAt(new Date('2026-11-23T06:30:00Z'), QUIET)?.toISOString(), '2026-11-23T07:00:00.000Z'); // Mon 7:30 → 8:00 same day
+    assert.equal(deliverAt(new Date('2026-11-23T16:59:00Z'), QUIET), null); // Mon 17:59 → now
+    assert.equal(deliverAt(new Date('2026-11-23T17:00:00Z'), QUIET)?.toISOString(), '2026-11-24T07:00:00.000Z'); // Mon 18:00 → Tue 8:00
+    assert.equal(deliverAt(new Date('2026-11-28T10:00:00Z'), QUIET)?.toISOString(), '2026-11-30T07:00:00.000Z'); // Sat → Mon
+    assert.equal(deliverAt(new Date('2026-07-04T10:00:00Z'), QUIET)?.toISOString(), '2026-07-06T06:00:00.000Z'); // summer time: UTC+2
   });
 
   it('WT-08: text is escaped for Slack and a stage gate reads as flag → stage', () => {
@@ -149,11 +150,13 @@ describe('waiting for you (step 17)', () => {
     assert.match(w.logs.join('\n'), /waiting evt-gate-1 \(overdue\): sent/);
   });
 
-  it('WT-09: configuration needs the secret and the approver together', () => {
+  it('WT-09: the secret turns it on; the approver and the time zone from the environment are optional (AC4)', () => {
     const base = { SLACK_SIGNING_SECRET: 's', SLACK_BOT_TOKEN: 'xoxb-1', CI_CHANNELS_SIGNING_SECRET: 'c', DI_DEFINITION_URL: 'https://ci.example.com' };
     assert.equal(configFrom(base).waiting, undefined);
-    assert.deepEqual(configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p', DI_CHANNELS_APPROVER: 'U0ABC' }).waiting, { secret: 'p', approver: 'U0ABC', timeZone: 'Europe/Warsaw' });
-    assert.throws(() => configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p' }), /go together/);
+    assert.deepEqual(configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p', DI_CHANNELS_APPROVER: 'U0ABC' }).waiting, { secret: 'p', approver: 'U0ABC' });
+    assert.deepEqual(configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p' }).waiting, { secret: 'p' });
+    assert.deepEqual(configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p', DI_CHANNELS_TIMEZONE: 'Europe/London' }).waiting, { secret: 'p', timeZone: 'Europe/London' });
+    assert.throws(() => configFrom({ ...base, DI_CHANNELS_APPROVER: 'U0ABC' }), /needs PDI_CHANNELS_SIGNING_SECRET/);
     assert.throws(() => configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p', DI_CHANNELS_APPROVER: 'ola' }), /Slack user id/);
     assert.throws(() => configFrom({ ...base, PDI_CHANNELS_SIGNING_SECRET: 'p', DI_CHANNELS_APPROVER: 'U0ABC', DI_CHANNELS_TIMEZONE: 'Mars/Base' }), /time zone/);
   });

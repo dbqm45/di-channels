@@ -26,7 +26,7 @@ Niezawodność: id zdarzenia pochodzi z okna Slacka, więc ponowne naciśnięcie
 zgłoszenia, a gdy pdi nie odpowiada, okno zostaje otwarte z jasnym komunikatem. W logu nie ma treści zgłoszenia.
 Bez `PDI_URL` skrót tylko informuje, że zgłaszanie nie jest skonfigurowane.
 
-**Automatyczne propozycje „Report it?”** (etap 1: problemy). Na kanałach wskazanych w `DI_CHANNELS_WATCH` aplikacja
+**Automatyczne propozycje „Report it?”** (etap 1: problemy). Na obserwowanych kanałach (ustawienia, niżej) aplikacja
 dostaje wiadomości (Events API, `message.channels`). Tani filtr (długość i słowa nazywające awarię lub blokadę, po
 polsku i angielsku) wybiera kandydatów; model (`ANTHROPIC_API_KEY`, domyślnie `claude-haiku-5-5`) ocenia jedną
 wiadomość i podpowiada pola. Prywatnie, tylko autorowi wiadomości, pojawia się „Report it? / Not now”; „Report it”
@@ -59,20 +59,21 @@ dłuższy wątek skraca się w środku — zostaje pierwsza wiadomość (o czym 
 znacznik mówi, ile pominięto. Aplikacja odpowiada **prywatnie, tylko osobie, która
 kliknęła**: 2–4 zdania podsumowania oraz przyciski „Save decision” (gdy wątek stwierdza decyzję) i „Report it” (gdy
 opisuje problem), z polami wypełnionymi do poprawienia. Zapis dalej wymaga zatwierdzenia okna. To akcja
-wywołana przez człowieka, więc działa na każdym kanale z aplikacją, nie tylko z `DI_CHANNELS_WATCH`; wymaga
+wywołana przez człowieka, więc działa na każdym kanale z aplikacją, nie tylko na obserwowanych; wymaga
 `ANTHROPIC_API_KEY`. Do modelu idzie tekst wątku (bez wiadomości botów, autorzy tylko jako identyfikatory), nic nie
 jest logowane ani przechowywane.
 
 **„Czeka na Ciebie” z DI Decision** (krok 17): pdi wysyła nową pozycję skrzynki (bramka, PR, triaż, ocena skutku) na
 podpisany `POST /pdi/waiting`; zatwierdzający dostaje prywatną wiadomość z terminem z operating modelu (OM1). W godzinach
-ciszy (18:00–8:00 i weekendy, `DI_CHANNELS_TIMEZONE`) Slack sam wstrzymuje wiadomość do 8:00 najbliższego dnia
-roboczego (`chat.scheduleMessage`).
+ciszy (ustawienia; domyślnie 18:00–8:00 i weekendy w Europe/Warsaw) Slack sam wstrzymuje wiadomość do końca ciszy
+(`chat.scheduleMessage`).
 Kolejne etapy terminu (N3) przychodzą jako osobne wiadomości: przypomnienie, „termin dziś”, „po terminie”, „zmiana
 wstrzymana” (2 × termin) i „lista do przeglądu” (4 × termin).
 Od N1 (operating model w konfiguracji pdi, OM3) pdi może podać w wiadomości `to`: do 5 `sub` osób, które decydują o
 pozycji (decydent typu decyzji, a w czasie jego nieobecności i po terminie także zastępca). Z połączeniem z suitą
 każda z nich, którą da się znaleźć w Slacku, dostaje wiadomość zamiast stałego zatwierdzającego. Gdy nie ma `to`,
-połączenia z suitą albo nikogo z listy w Slacku, wiadomość idzie do `DI_CHANNELS_APPROVER` jak dotąd.
+połączenia z suitą albo nikogo z listy w Slacku, wiadomość idzie do zatwierdzającego zapasowego z ustawień
+(`DI_CHANNELS_APPROVER`, gdy jest ustawiony); bez niego nie idzie do nikogo (`delivered: no_approver`, linia w logu).
 
 **„Ask team” i dzienny skrót z DI Decision** (DI Team T6, plan: dbqm45/pdi `docs/plan-t6-skroty-slack.md`):
 - `POST /pdi/asked`: gdy decydent w pdi pyta zespół, każda zapytana osoba dostaje prywatną wiadomość: kto pyta, o
@@ -122,13 +123,14 @@ npm start
 | `DI_CHANNELS_WORKSPACES` | opcjonalnie: `KANAŁ=przestrzeń,…` (np. `C0123ABCD=mobile`); reszta kanałów → przestrzeń domyślna |
 | `PDI_URL` | „Report a problem”: adres pdi (https; http tylko dla localhost); razem z `PDI_DI_CHANNELS_SIGNING_SECRET` |
 | `PDI_DI_CHANNELS_SIGNING_SECRET` | „Report a problem”: sekret nadawcy `di-channels` w pdi (`PDI_DI_CHANNELS_SIGNING_SECRET` po stronie pdi); to inny sekret niż `PDI_CHANNELS_SIGNING_SECRET` (ten podpisuje wiadomości z pdi do Channels) |
-| `DI_CHANNELS_WATCH` | propozycje: kanały publiczne do obserwowania, `C0123ABCD,C0456EFGH`; razem z `ANTHROPIC_API_KEY` i `PDI_URL` |
-| `ANTHROPIC_API_KEY` | propozycje: klucz API modelu (nigdy w logu) |
+| `DI_CHANNELS_WATCH` | opcjonalnie, wygrywa z ustawieniami: kanały publiczne do obserwowania, `C0123ABCD,C0456EFGH`; wymaga `ANTHROPIC_API_KEY` i `PDI_URL` |
+| `ANTHROPIC_API_KEY` | propozycje i podsumowania: klucz API modelu (nigdy w logu) |
 | `DI_CHANNELS_CLASSIFIER_MODEL` | opcjonalnie: model do oceny wiadomości; domyślnie `claude-haiku-5-5` |
-| `PDI_CHANNELS_SIGNING_SECRET` | „czeka na Ciebie”: ten sam sekret co w pdi; razem z `DI_CHANNELS_APPROVER` |
-| `DI_CHANNELS_APPROVER` | identyfikator zatwierdzającego w Slacku (`U…`; profil → ⋮ → Copy member ID) |
-| `DI_CHANNELS_TIMEZONE` | strefa godzin ciszy; domyślnie `Europe/Warsaw` |
+| `PDI_CHANNELS_SIGNING_SECRET` | „czeka na Ciebie”: ten sam sekret co w pdi |
+| `DI_CHANNELS_APPROVER` | opcjonalnie, wygrywa z ustawieniami: identyfikator zatwierdzającego zapasowego w Slacku (`U…`; profil → ⋮ → Copy member ID) |
+| `DI_CHANNELS_TIMEZONE` | opcjonalnie, wygrywa z ustawieniami: strefa godzin ciszy; godziny są wtedy stałe, 18:00–8:00 i weekendy |
 | `SUITE_CONNECTIONS_SECRET` | stan połączenia ze Slackiem dla Admin Console suity (ekran Connections): ten sam sekret co `CONNECTIONS_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki; razem z `SUITE_ORGANIZATION` |
+| `SUITE_ADMIN_SECRET` | ustawienia z Admin Console suity (ekran Channels): ten sam sekret co `CHANNELS_ADMIN_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki, inny niż `SUITE_CONNECTIONS_SECRET`; razem z `SUITE_ORGANIZATION` |
 | `SUITE_ORGANIZATION` | alias organizacji suity, którą obsługuje ta instalacja |
 | `PORT` | domyślnie 3100 |
 
@@ -141,6 +143,25 @@ dla obsługiwanej organizacji ma Slacka: `connected`, `expired` (Slack odrzucił
 …) albo `error` (ostatnie wywołanie API Slacka się nie udało), liczbę kanałów z `DI_CHANNELS_WORKSPACES` i czas
 ostatniego udanego wywołania API (pamiętany w procesie). Inna organizacja dostaje pustą listę. Nigdy tokenu,
 identyfikatora kanału ani treści ze Slacka. Bez tych zmiennych trasy nie ma (404), a aplikacja działa jak dotąd.
+
+### Ustawienia powiadomień (Admin Console, ekran Channels)
+
+Zasady powiadomień (kontrakt suity 0.37.0, `channels-settings`, AC4): godziny ciszy (od, do, czy weekendy są ciszą,
+strefa), zatwierdzający zapasowy (osoba suity; w Slacku znajdowany przez di-identity, więc wymaga połączenia z suitą),
+obserwowane kanały i osobne przełączniki propozycji problemów i decyzji. Są w pliku `settings.json` w
+`DI_CHANNELS_STATE_DIR` i aplikacja czyta je przy każdej wiadomości, więc zmiana nie wymaga restartu. Zmienna
+środowiskowa wygrywa: `DI_CHANNELS_TIMEZONE`, `DI_CHANNELS_APPROVER` i `DI_CHANNELS_WATCH`, gdy są ustawione, konsola
+pokazuje tylko do odczytu (`managed`). Bez zmiennej obowiązuje plik, a bez pliku wartości domyślne: cisza 18:00–8:00
+i weekendy w Europe/Warsaw, bez zatwierdzającego, bez kanałów, obie propozycje włączone.
+
+Z `SUITE_ADMIN_SECRET` i `SUITE_ORGANIZATION` konsola czyta je przez `GET` i zmienia przez `PUT
+/api/suite/channels-settings?organization=<alias>`, podpisane `X-DI-Signature: v1=HMAC-SHA256(sekret,
+"<timestamp>.<METODA>.<ścieżka z zapytaniem>.<treść>")` (okno 5 minut, inaczej 401). Odpowiedź to ustawienia w mocy,
+pola ze środowiska, czy da się je zmienić, stan instalacji w Slacku (`auth.test`: przestrzeń i uprawnienia z
+`slack/manifest.yaml`, których token nie ma; nigdy token) i 20 ostatnich zmian z autorem. Odmowy zapisu: 409 (ktoś
+zmienił ustawienia w międzyczasie), 422 z listą problemów, 403 (pole ze środowiska albo brak `DI_CHANNELS_STATE_DIR`),
+inna organizacja 404. Plik zapisuje się atomowo (plik tymczasowy i zmiana nazwy); uszkodzony plik liczy się jak brak
+pliku i trafia do logu. Bez tych zmiennych trasy nie ma (404).
 
 ## Aplikacja w Slacku
 
