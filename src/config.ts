@@ -1,6 +1,7 @@
 import { MIN_SECRET_LENGTH } from './connections.ts';
 import type { Config } from './app.ts';
 import { watchFrom } from './suggest.ts';
+import { validTimeZone } from './settings.ts';
 
 /** Configuration from the environment; a missing setting stops the start with its name (never its value). */
 export function configFrom(env: Record<string, string | undefined>): Config {
@@ -30,6 +31,7 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     ...waitingFrom(env),
     ...suiteFrom(env),
     ...suiteConnectionsFrom(env),
+    ...suiteAdminFrom(env),
   };
 }
 
@@ -42,25 +44,46 @@ function pdiFrom(env: Record<string, string | undefined>): Pick<Config, 'pdi'> {
   return { pdi: { url: httpsOrLoopback('PDI_URL', url), secret } };
 }
 
-/** Automatic suggestions: the watched channels and the model key go together, and need "Report a problem" (`PDI_URL`). */
+/**
+ * The model behind suggestions and summaries (`ANTHROPIC_API_KEY`). The watched channels come from the settings
+ * (AC4); `DI_CHANNELS_WATCH`, when set, wins over them and needs the key and "Report a problem" (`PDI_URL`).
+ */
 function suggestFrom(env: Record<string, string | undefined>): Pick<Config, 'suggest'> {
   const watch = watchFrom(env.DI_CHANNELS_WATCH);
   const apiKey = env.ANTHROPIC_API_KEY?.trim();
   if (!watch.length && !apiKey) return {};
-  if (!watch.length || !apiKey) throw new Error('DI_CHANNELS_WATCH and ANTHROPIC_API_KEY go together');
-  if (!env.PDI_URL?.trim()) throw new Error('DI_CHANNELS_WATCH needs PDI_URL (suggestions end in "Report a problem")');
-  return { suggest: { watch, classifier: { apiKey, model: env.DI_CHANNELS_CLASSIFIER_MODEL?.trim() || 'claude-haiku-5-5' } } };
+  if (!apiKey) throw new Error('DI_CHANNELS_WATCH needs ANTHROPIC_API_KEY');
+  if (watch.length && !env.PDI_URL?.trim()) throw new Error('DI_CHANNELS_WATCH needs PDI_URL (suggestions end in "Report a problem")');
+  return { suggest: { ...(watch.length && { watch }), classifier: { apiKey, model: env.DI_CHANNELS_CLASSIFIER_MODEL?.trim() || 'claude-haiku-5-5' } } };
+}
+
+/** The organization this installation serves: needed by either of the console's secrets, and only with one. */
+function organizationFrom(env: Record<string, string | undefined>, secretName: string): string | undefined {
+  const organization = env.SUITE_ORGANIZATION?.trim();
+  const secret = env[secretName]?.trim();
+  if (!secret) {
+    if (organization && !env.SUITE_CONNECTIONS_SECRET?.trim() && !env.SUITE_ADMIN_SECRET?.trim()) throw new Error('SUITE_ORGANIZATION needs SUITE_CONNECTIONS_SECRET or SUITE_ADMIN_SECRET');
+    return undefined;
+  }
+  if (!organization) throw new Error(`${secretName} and SUITE_ORGANIZATION go together`);
+  if (secret.length < MIN_SECRET_LENGTH) throw new Error(`${secretName} must be at least ${MIN_SECRET_LENGTH} characters`);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(organization)) throw new Error('SUITE_ORGANIZATION must be a suite organization alias');
+  return organization;
 }
 
 /** The admin console's question about the Slack connection: the secret it shares (≥ 32 characters) and the organization. */
 function suiteConnectionsFrom(env: Record<string, string | undefined>): Pick<Config, 'suiteConnections'> {
-  const secret = env.SUITE_CONNECTIONS_SECRET?.trim();
-  const organization = env.SUITE_ORGANIZATION?.trim();
-  if (!secret && !organization) return {};
-  if (!secret || !organization) throw new Error('SUITE_CONNECTIONS_SECRET and SUITE_ORGANIZATION go together');
-  if (secret.length < MIN_SECRET_LENGTH) throw new Error(`SUITE_CONNECTIONS_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(organization)) throw new Error('SUITE_ORGANIZATION must be a suite organization alias');
-  return { suiteConnections: { secret, organization } };
+  const organization = organizationFrom(env, 'SUITE_CONNECTIONS_SECRET');
+  return organization ? { suiteConnections: { secret: env.SUITE_CONNECTIONS_SECRET!.trim(), organization } } : {};
+}
+
+/** The admin console's reading and changing of the settings (AC4): its own secret, never the connections' one. */
+function suiteAdminFrom(env: Record<string, string | undefined>): Pick<Config, 'suiteAdmin'> {
+  const organization = organizationFrom(env, 'SUITE_ADMIN_SECRET');
+  if (!organization) return {};
+  const secret = env.SUITE_ADMIN_SECRET!.trim();
+  if (secret === env.SUITE_CONNECTIONS_SECRET?.trim()) throw new Error('SUITE_ADMIN_SECRET must differ from SUITE_CONNECTIONS_SECRET');
+  return { suiteAdmin: { secret, organization } };
 }
 
 const httpsOrLoopback = (name: string, raw: string): string => {
@@ -87,18 +110,19 @@ function suiteFrom(env: Record<string, string | undefined>): Pick<Config, 'suite
   };
 }
 
-/** "Waiting for you" (step 17) is on only with both the pdi secret and the approver's Slack id. */
+/**
+ * "Waiting for you" (step 17) is on with the pdi secret. The approver and the quiet hours' time zone come from the
+ * settings (AC4); `DI_CHANNELS_APPROVER` (a Slack user id) and `DI_CHANNELS_TIMEZONE`, when set, win over them.
+ */
 function waitingFrom(env: Record<string, string | undefined>): Pick<Config, 'waiting'> {
   const secret = env.PDI_CHANNELS_SIGNING_SECRET?.trim();
   const approver = env.DI_CHANNELS_APPROVER?.trim();
-  if (!secret && !approver) return {};
-  if (!secret || !approver) throw new Error('PDI_CHANNELS_SIGNING_SECRET and DI_CHANNELS_APPROVER go together');
-  if (!/^[UW][A-Z0-9]{2,20}$/.test(approver)) throw new Error('DI_CHANNELS_APPROVER must be a Slack user id (U…)');
-  const timeZone = env.DI_CHANNELS_TIMEZONE?.trim() || 'Europe/Warsaw';
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone });
-  } catch {
-    throw new Error('DI_CHANNELS_TIMEZONE is not a time zone');
+  const timeZone = env.DI_CHANNELS_TIMEZONE?.trim();
+  if (!secret) {
+    if (approver) throw new Error('DI_CHANNELS_APPROVER needs PDI_CHANNELS_SIGNING_SECRET');
+    return {};
   }
-  return { waiting: { secret, approver, timeZone } };
+  if (approver && !/^[UW][A-Z0-9]{2,20}$/.test(approver)) throw new Error('DI_CHANNELS_APPROVER must be a Slack user id (U…)');
+  if (timeZone && !validTimeZone(timeZone)) throw new Error('DI_CHANNELS_TIMEZONE is not a time zone');
+  return { waiting: { secret, ...(approver && { approver }), ...(timeZone && { timeZone }) } };
 }

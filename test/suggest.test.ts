@@ -288,10 +288,11 @@ describe('the buttons', () => {
 
 describe('configuration', () => {
   const base = { SLACK_SIGNING_SECRET: 's', SLACK_BOT_TOKEN: 'x', DI_DEFINITION_URL: 'https://d.example.com', CI_CHANNELS_SIGNING_SECRET: 'c', PDI_URL: 'https://pdi.example.com', PDI_DI_CHANNELS_SIGNING_SECRET: 'p' };
-  it('needs the channels and the key together, and reporting', () => {
+  it('the key alone turns the model on; DI_CHANNELS_WATCH needs the key and reporting (AC4)', () => {
     assert.deepEqual(configFrom({ ...base, DI_CHANNELS_WATCH: 'C0A, C0B', ANTHROPIC_API_KEY: 'k' }).suggest, { watch: ['C0A', 'C0B'], classifier: { apiKey: 'k', model: 'claude-haiku-5-5' } });
     assert.equal(configFrom(base).suggest, undefined);
-    assert.throws(() => configFrom({ ...base, DI_CHANNELS_WATCH: 'C0A' }), /go together/);
+    assert.deepEqual(configFrom({ ...base, ANTHROPIC_API_KEY: 'k' }).suggest, { classifier: { apiKey: 'k', model: 'claude-haiku-5-5' } });
+    assert.throws(() => configFrom({ ...base, DI_CHANNELS_WATCH: 'C0A' }), /needs ANTHROPIC_API_KEY/);
     assert.throws(() => configFrom({ ...base, DI_CHANNELS_WATCH: 'general', ANTHROPIC_API_KEY: 'k' }), /channel id/);
     const { PDI_URL: _u, PDI_DI_CHANNELS_SIGNING_SECRET: _s, ...noPdi } = base;
     assert.throws(() => configFrom({ ...noPdi, DI_CHANNELS_WATCH: 'C0A', ANTHROPIC_API_KEY: 'k' }), /PDI_URL/);
