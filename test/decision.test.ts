@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { handle, type Config, type Deps, type Request } from '../src/app.ts';
-import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, parseDecision } from '../src/decision.ts';
+import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, parseDecision, threadReply } from '../src/decision.ts';
 import { slackSignature } from '../src/slack.ts';
 import { SUGGEST_DECISION_ACTION, looksLikeDecision, suggestionBlocks, parseSuggestion } from '../src/suggest.ts';
 import { violations } from './schema.ts';
@@ -66,8 +66,9 @@ function world(pdi: { status: number; body: unknown } | 'down' = { status: 200, 
     }
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }) as typeof fetch;
-  const deps: Deps = { fetch: fakeFetch, now: () => NOW, defer: () => undefined, log: (m) => void logs.push(m), seen: new Set() };
-  return { sent, logs, deps };
+  const later: Promise<unknown>[] = [];
+  const deps: Deps = { fetch: fakeFetch, now: () => NOW, defer: (work) => void later.push(work), log: (m) => void logs.push(m), seen: new Set() };
+  return { sent, logs, deps, settle: () => Promise.all(later) };
 }
 const signed = (body: string): Request => ({ method: 'POST', path: '/slack/interactions', headers: { 'x-slack-request-timestamp': TS, 'x-slack-signature': slackSignature(SLACK, TS, body) }, body });
 const form = (payload: unknown) => new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
@@ -106,6 +107,40 @@ describe('Save a decision in Slack', () => {
     assert.ok(w.logs.every((l) => !l.includes(draft.statement)), 'the log never holds the decision');
   });
 
+  it('answers in the thread with the number and the link to the decision page', async () => {
+    const w = world({ status: 200, body: { status: 'recorded', item: null, decision: 'DEC-7', decision_url: 'https://pdi.example.com/decisions/DEC-7' } });
+    await handle(signed(form(submit({ statement: draft.statement, why: draft.why }))), cfg, w.deps);
+    await w.settle();
+    const post = w.sent.find((s) => s.url === 'https://slack.com/api/chat.postMessage');
+    const reply = JSON.parse(post!.body);
+
+    assert.equal(reply.channel, state.channel);
+    assert.equal(reply.thread_ts, state.ts);
+    assert.equal(reply.text, `<@U1> recorded this as <https://pdi.example.com/decisions/DEC-7|DEC-7> in DI Decision: ${draft.statement}`);
+    assert.ok(w.logs.every((l) => !l.includes(draft.statement)), 'the log never holds the decision');
+  });
+
+  it('answers in the thread once: a repeated window and pdi without a console link', async () => {
+    const repeat = world({ status: 200, body: { status: 'duplicate', item: null, decision: 'DEC-7', decision_url: 'https://pdi.example.com/decisions/DEC-7' } });
+    await handle(signed(form(submit({ statement: 'S', why: 'W' }))), cfg, repeat.deps);
+    await repeat.settle();
+    assert.ok(!repeat.sent.some((s) => s.url.endsWith('/chat.postMessage')));
+
+    const plain = world({ status: 200, body: { status: 'recorded', item: null, decision: 'DEC-8', decision_url: 'javascript:alert(1)' } });
+    await handle(signed(form(submit({ statement: 'S', why: 'W' }))), cfg, plain.deps);
+    await plain.settle();
+    assert.match(JSON.parse(plain.sent.find((s) => s.url.endsWith('/chat.postMessage'))!.body).text, /recorded this as DEC-8 in DI Decision: S$/);
+  });
+
+  it('logs a reply Slack refused, without its text', async () => {
+    const w = world();
+    const failing = w.deps.fetch;
+    w.deps.fetch = (async (url: string | URL, init?: RequestInit) => (String(url).endsWith('/chat.postMessage') ? new Response(JSON.stringify({ ok: false, error: 'not_in_channel' })) : failing(url, init))) as typeof fetch;
+    await handle(signed(form(submit({ statement: draft.statement, why: draft.why }))), cfg, w.deps);
+    await w.settle();
+    assert.ok(w.logs.includes('decision: could not reply in the thread: not_in_channel'));
+  });
+
   it('keeps the window open when pdi does not answer, and shows pdi\'s refusal', async () => {
     for (const [pdi, text] of [['down', /did not answer/], [{ status: 400, body: { error: 'zły origin' } }, /did not accept/]] as const) {
       const res = await handle(signed(form(submit({ statement: 'S', why: 'W' }))), cfg, world(pdi).deps);
@@ -121,6 +156,15 @@ describe('Save a decision in Slack', () => {
     assert.deepEqual(Object.keys((empty.body as any).errors), ['statement']);
     assert.match((lost.body as any).errors.statement, /link is missing/);
     assert.equal(w.sent.length, 0);
+  });
+});
+
+describe('the thread reply', () => {
+  it('escapes Slack control characters and shortens a long statement', () => {
+    const text = threadReply({ decision: 'DEC-1', statement: `<!channel> A & B ${'x'.repeat(400)}`, user: '' });
+    assert.ok(text.startsWith('Recorded as DEC-1 in DI Decision: &lt;!channel&gt; A &amp; B '));
+    assert.ok(text.endsWith('…'));
+    assert.ok(!text.includes('<!channel>'));
   });
 });
 

@@ -77,7 +77,7 @@ export function decisionEvent(args: { windowId: string; occurredAt: Date; decisi
   };
 }
 
-export type DecisionResult = { ok: true; duplicate: boolean; decision: string } | { ok: false; reason: 'rejected' | 'unavailable'; detail?: string };
+export type DecisionResult = { ok: true; duplicate: boolean; decision: string; url?: string } | { ok: false; reason: 'rejected' | 'unavailable'; detail?: string };
 
 export const decisionText = (r: DecisionResult): string =>
   r.ok
@@ -85,3 +85,17 @@ export const decisionText = (r: DecisionResult): string =>
     : r.reason === 'rejected'
       ? `DI Decision did not accept the decision${r.detail ? `: ${r.detail}` : ''}.`
       : 'DI Decision did not answer. Press Save again in a moment — sending the same window twice does not save it twice.';
+
+/** Slack mrkdwn: `&`, `<` and `>` are control characters in message text. */
+const escape = (t: string): string => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * The reply in the thread the decision came from (P8): who saved it, its number, what was decided and, when
+ * DI Decision answered with one, the link to its page. The statement is what the person typed for this thread.
+ */
+export function threadReply(args: { decision: string; statement: string; user: string; url?: string }): string {
+  const flat = args.statement.replace(/\s+/g, ' ').trim();
+  const statement = flat.length > 300 ? `${flat.slice(0, 299)}…` : flat;
+  const number = args.url ? `<${args.url}|${args.decision}>` : args.decision;
+  return `${args.user ? `<@${args.user}> recorded this` : 'Recorded'} as ${number} in DI Decision: ${escape(statement)}`;
+}

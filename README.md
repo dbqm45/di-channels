@@ -42,7 +42,11 @@ ustalono (nie że coś rozważamy). Autor dostaje „Save decision / Not now”;
 *co zdecydowano* i *dlaczego* wypełnionymi do poprawienia. Zapis to `decision.recorded` do pdi (kontrakt 0.32.0,
 typ `slack.thread_decision`, pochodzenie `di-channels` z linkiem do wątku): decydującym jest osoba, która nacisnęła
 *Save*, `drafted_by` = `ai`, a `draft_edited` mówi, czy poprawiła tekst modelu. Bez AI działa skrót wiadomości
-„Save a decision” (okno puste). Powtórka tego samego okna to ta sama decyzja.
+„Save a decision” (okno puste). Powtórka tego samego okna to ta sama decyzja. Po nowym zapisie aplikacja odpowiada
+w wątku wiadomości: kto zapisał, numer DEC, treść decyzji i — gdy pdi ma ustawione `PDI_CONSOLE_URL` — link do strony
+decyzji w konsoli (pdi zwraca go jako `decision_url`). Powtórka okna nie pisze drugi raz. Odpowiedź wymaga, żeby
+aplikacja była w kanale (`/invite`); gdy jej nie ma, decyzja i tak jest zapisana, a log mówi tylko, że odpowiedź się
+nie udała.
 
 **Decyzja z całego wątku.** Odpowiedź w wątku jest oceniana razem z wcześniejszymi wiadomościami wątku, więc krótkie
 „Zgoda, robimy tak” albo „Agreed, let's do that” (filtr przepuszcza je tylko w wątku) staje się propozycją z decyzją,
