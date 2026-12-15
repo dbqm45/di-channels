@@ -3,7 +3,7 @@ import { deliverAt, parseWaiting, pdiSignatureProblem, waitingText, type Waiting
 import { within, type FindSlackUser, type FindSuitePerson, type SuiteLink } from './suite.ts';
 import { askedText, digestEmpty, digestText, escalatedText, parseAsked, parseDigest, parseEscalated } from './team.ts';
 import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organizationOf, type SlackHealth, type SuiteConnections } from './connections.ts';
-import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, type DecisionState } from './decision.ts';
+import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, threadReply, type DecisionState } from './decision.ts';
 import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, looksLikeDecision, looksLikeProblem, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
 import type { Marks } from './marks.ts';
@@ -435,6 +435,15 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     const r = await sendDecision({ ...cfg.pdi, fetch: deps.fetch, timeoutMs: cfg.modalTimeoutMs ?? 2500 }, event);
     deps.log(`decision from the window: ${r.ok ? (r.duplicate ? 'already saved' : 'saved') : r.reason === 'rejected' ? 'rejected by DI Decision' : 'DI Decision did not answer'}`);
     if (!r.ok) return ok({ response_action: 'errors', errors: { statement: decisionText(r) } });
+    // A new decision is announced once in its thread, with the link to its page; a repeated window posts nothing.
+    if (!r.duplicate) {
+      const text = threadReply({ decision: r.decision, statement: parsed.decision.statement, user, ...(r.url && { url: r.url }) });
+      deps.defer(
+        slackApi(deps, cfg.slackBotToken, 'chat.postMessage', { channel: state.channel, thread_ts: state.ts, text, unfurl_links: false }).then((a) => {
+          if (!a.ok) deps.log(`decision: could not reply in the thread: ${a.error ?? 'no answer'}`);
+        }),
+      );
+    }
     return ok({ response_action: 'update', view: { type: 'modal', title: { type: 'plain_text', text: 'Save a decision' }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: decisionText(r) } }] } });
   }
 

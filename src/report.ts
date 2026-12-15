@@ -106,7 +106,7 @@ export function reportEvent(args: { windowId: string; occurredAt: Date; report: 
 }
 
 /** Sends a signed event to `POST <pdi>/events/di-channels`; pdi answers 202 (new) or 200 (recorded, or a repeat). */
-export async function postEvent(link: PdiLink, event: { type: string }): Promise<{ status: number; json: { problem?: string; decision?: string; status?: string; error?: string } } | null> {
+export async function postEvent(link: PdiLink, event: { type: string }): Promise<{ status: number; json: { problem?: string; decision?: string; decision_url?: string; status?: string; error?: string } } | null> {
   const body = JSON.stringify(event);
   const ts = String(Math.floor((link.clock ?? (() => new Date()))().getTime() / 1000));
   try {
@@ -117,7 +117,7 @@ export async function postEvent(link: PdiLink, event: { type: string }): Promise
       redirect: 'manual',
       signal: AbortSignal.timeout(link.timeoutMs ?? 10_000),
     });
-    return { status: res.status, json: (await res.json().catch(() => ({}))) as { problem?: string; status?: string; error?: string } };
+    return { status: res.status, json: (await res.json().catch(() => ({}))) as { problem?: string; decision?: string; decision_url?: string; status?: string; error?: string } };
   } catch {
     return null;
   }
@@ -126,7 +126,12 @@ export async function postEvent(link: PdiLink, event: { type: string }): Promise
 /** Sends `decision.recorded` (same endpoint, same signature). */
 export async function sendDecision(link: PdiLink, event: { type: string }): Promise<import('./decision.ts').DecisionResult> {
   const r = await postEvent(link, event);
-  if (r && (r.status === 202 || r.status === 200) && r.json.decision) return { ok: true, duplicate: r.json.status === 'duplicate', decision: r.json.decision };
+  if (r && (r.status === 202 || r.status === 200) && r.json.decision) {
+    const url = r.json.decision_url;
+    // Shown as a link only, never fetched; anything but a plain web address is left out.
+    const page = typeof url === 'string' && /^https?:\/\/[^\s<>|]+$/.test(url) && url.length <= 500 ? url : undefined;
+    return { ok: true, duplicate: r.json.status === 'duplicate', decision: r.json.decision, ...(page && { url: page }) };
+  }
   if (r?.status === 400) return { ok: false, reason: 'rejected', ...(r.json.error && { detail: r.json.error.slice(0, 200) }) };
   return { ok: false, reason: 'unavailable' };
 }
