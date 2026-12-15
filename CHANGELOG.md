@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.16] - 2026-12-15
+
+### Added
+
+- **slack:** link a saved decision back in its thread (#32)
+
 ## [0.1.15] - 2026-12-13
 
 ### Fixed
