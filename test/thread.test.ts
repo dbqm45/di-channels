@@ -4,6 +4,7 @@ import { handle, type Config, type Deps, type Request } from '../src/app.ts';
 import { slackSignature } from '../src/slack.ts';
 import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, parseSuggestion } from '../src/suggest.ts';
 import { MAX_MESSAGES, SUMMARIZE_CALLBACK, rootAndNewest, summarize, summaryText, threadText } from '../src/thread.ts';
+import { providerAsk } from '../src/model.ts';
 
 const SLACK = 'slack-signing-test';
 const NOW = new Date('2026-12-06T11:00:00Z');
@@ -54,7 +55,7 @@ describe('the thread text', () => {
 });
 
 describe('the summary', () => {
-  const link = (body: unknown, status = 200) => ({ apiKey: 'k', model: 'm', fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch });
+  const link = (body: unknown, status = 200) => providerAsk({ apiKey: 'k', model: 'm', fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch });
   it('reads the summary with a decision and a problem, defaulting what is missing', async () => {
     const s = await summarize(link(modelSays({ summary: ' S ', decision: { statement: 'D' }, problem: { title: 'T', cannot: 'C' } })), 'x');
     assert.deepEqual(s, { summary: 'S', decision: { statement: 'D', why: 'Not stated' }, problem: { title: 'T', who: 'Unknown', cannot: 'C', impact: 'Not stated' } });

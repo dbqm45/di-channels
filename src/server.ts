@@ -5,6 +5,7 @@ import { slackUsers, suitePeople } from './suite.ts';
 import { trackSlack, type SlackHealth } from './connections.ts';
 import { fileMarks, memoryMarks, stateDir, type Marks } from './marks.ts';
 import { fileSettings, noSettings } from './settings.ts';
+import { SuiteModel } from './suite-model.ts';
 
 const MAX_BODY = 64 * 1024;
 
@@ -31,6 +32,7 @@ const slackHealth: SlackHealth = {};
 const fetchTracked = trackSlack(fetch, slackHealth, () => new Date());
 const suitePerson = cfg.suite && suitePeople(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log, slackBotToken: cfg.slackBotToken });
 const slackUserOf = cfg.suite && slackUsers(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log, slackBotToken: cfg.slackBotToken });
+const suiteModel = cfg.suite && cfg.model ? new SuiteModel(cfg.suite, cfg.model, { fetch, now: () => new Date(), log }) : undefined;
 const server = createServer((req, res) => {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -53,12 +55,13 @@ const server = createServer((req, res) => {
       settings,
       ...(suitePerson && { suitePerson }),
       ...(slackUserOf && { slackUserOf }),
+      ...(suiteModel && { suiteModel }),
     }).catch((e: unknown) => {
       log(`request failed: ${e instanceof Error ? e.message : 'unknown error'}`);
       return { status: 500 } as Response;
     });
     log(`${req.method} ${(req.url ?? '/').split('?')[0]} → ${out.status} (${Date.now() - started} ms)`);
-    res.writeHead(out.status, out.body === undefined ? {} : { 'content-type': 'application/json' });
+    res.writeHead(out.status, { ...out.headers, ...(out.body !== undefined && { 'content-type': 'application/json' }) });
     res.end(out.body === undefined ? '' : JSON.stringify(out.body));
   });
 });
@@ -69,6 +72,11 @@ server.listen(port, () => {
   log(cfg.suite ? `suite person as author: on (di-identity ${cfg.suite.identityUrl})` : 'suite person as author: off (set SUITE_ISSUER, SUITE_CLIENT_SECRET and DI_IDENTITY_URL)');
   log(cfg.suiteAdmin ? `settings for the admin console: on (organization ${cfg.suiteAdmin.organization}${dir ? '' : ', read only without DI_CHANNELS_STATE_DIR'})` : 'settings for the admin console: off (set SUITE_ADMIN_SECRET and SUITE_ORGANIZATION)');
   log(cfg.suiteConnections ? `connection state for the admin console: on (organization ${cfg.suiteConnections.organization})` : 'connection state for the admin console: off (set SUITE_CONNECTIONS_SECRET and SUITE_ORGANIZATION)');
+  log(
+    cfg.model
+      ? `the organization's model: read from di-identity (organization ${cfg.model.organization}; gateway credential: ${[cfg.model.modelClientSecret && cfg.model.modelClientId, cfg.model.gatewayKey && 'DI_CHANNELS_AI_GATEWAY_KEY'].filter(Boolean).join(', ') || 'none'}; console routes ${cfg.model.secret ? 'on' : 'off'})`
+      : `the organization's model: off (set the suite link and SUITE_ORGANIZATION); suggestions and summaries: ${cfg.suggest?.classifier ? 'ANTHROPIC_API_KEY' : 'off'}`,
+  );
   if (cfg.waiting) log(cfg.suite ? 'asked of you and personal digests: on' : 'asked of you and personal digests: off (needs the suite link); the approver digest is on');
 });
 

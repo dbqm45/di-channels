@@ -203,7 +203,9 @@ zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from th
 2. Dodaj aplikację do kanałów, które mają być obserwowane (`/invite @DI Suite`), i wpisz ich identyfikatory
    w ustawieniach (Admin Console → Channels) albo w `DI_CHANNELS_WATCH`, który z nimi wygrywa (kanał → Szczegóły → na
    dole „Channel ID”). Kanały prywatne nie są obsługiwane.
-3. Ustaw `ANTHROPIC_API_KEY` (opcjonalnie `DI_CHANNELS_CLASSIFIER_MODEL`); „Report a problem” (§9) musi być skonfigurowane.
+3. Model: gdy organizacja wskazała w Admin Console swój model (AN14, README „Model organizacji”), wystarczy połączenie z
+   suitą, `SUITE_ORGANIZATION` i sekret klienta `di-channels-model` (albo klucz gatewaya); inaczej ustaw
+   `ANTHROPIC_API_KEY` (opcjonalnie `DI_CHANNELS_CLASSIFIER_MODEL`). „Report a problem” (§9) musi być skonfigurowane.
 4. Test: na obserwowanym kanale napisz np. „Klienci nie mogą dokończyć zamówienia, płatność wywala błąd”. Tylko Ty
    zobaczysz w wątku „This looks like a problem…”; **Report it** otwiera okno z wypełnionymi polami.
 
@@ -215,7 +217,7 @@ zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from th
 
 6. Podsumowanie wątku: **⋮ → Summarize thread** na wiadomości w wątku, na kanale, na którym jest aplikacja. Odpowiedź widzi
    tylko klikający. Gdy aplikacji nie ma na kanale, dostaniesz prośbę o zaproszenie jej (`/invite @DI Suite`).
-   Wymaga `ANTHROPIC_API_KEY`.
+   Wymaga modelu jak w punkcie 3.
 
 Do modelu idzie tekst wiadomości z obserwowanego kanału (propozycje; dla odpowiedzi w wątku także do 20 wcześniejszych
 wiadomości wątku) albo całego wątku po kliknięciu „Summarize thread”; powiedz o tym zespołowi przed włączeniem.

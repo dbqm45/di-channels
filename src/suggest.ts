@@ -1,4 +1,5 @@
 import { DATA_RULE, asPromptData } from './prompt-data.ts';
+import type { Ask } from './model.ts';
 
 /**
  * Automatic suggestions: in the channels a person listed (`DI_CHANNELS_WATCH`), a message that looks like a problem is
@@ -7,14 +8,10 @@ import { DATA_RULE, asPromptData } from './prompt-data.ts';
  *
  * A reply in a thread is judged with the earlier messages of its thread as context, so "Agreed, let's do that" becomes
  * the decision the thread reached. What leaves the app: the text of that message and, for a reply, of at most
- * CONTEXT_MESSAGES earlier messages of its thread (its first and the newest before the reply), to the model API, for watched channels only. It is never logged.
+ * CONTEXT_MESSAGES earlier messages of its thread (its first and the newest before the reply), to the model (the
+ * organization's gateway, else the provider API; model.ts), for watched channels only. It is never logged.
  */
-export interface ClassifierLink {
-  apiKey: string;
-  model: string;
-  fetch?: typeof fetch;
-  timeoutMs?: number;
-}
+export type { ClassifierLink } from './model.ts';
 
 export interface Candidate {
   title: string;
@@ -86,24 +83,11 @@ export type Classified = ({ kind: 'problem' } & Candidate) | ({ kind: 'decision'
  * The model's reading of one message, or null for "neither", a failure, or an answer that cannot be used. `thread` is
  * the earlier messages of the message's thread as `threadText()` builds them (a reply), judged as context only.
  */
-export async function classify(link: ClassifierLink, text: string, thread?: string): Promise<Classified | null> {
+export async function classify(ask: Ask, text: string, thread?: string): Promise<Classified | null> {
   const message = `<message>\n${asPromptData(text.slice(0, MAX_LENGTH))}\n</message>`;
   const content = thread ? `<thread>\n${thread}\n</thread>\n${message}` : message;
-  let res: Response;
-  try {
-    res = await (link.fetch ?? fetch)('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': link.apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: link.model, max_tokens: 500, system: thread ? SYSTEM_IN_THREAD : SYSTEM, messages: [{ role: 'user', content }] }),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(link.timeoutMs ?? 10_000),
-    });
-  } catch {
-    return null;
-  }
-  if (!res.ok) return null;
-  const answer = (await res.json().catch(() => undefined)) as { content?: { type?: string; text?: string }[] } | undefined;
-  const raw = answer?.content?.find((c) => c.type === 'text')?.text ?? '';
+  const raw = await ask({ system: thread ? SYSTEM_IN_THREAD : SYSTEM, user: content, maxTokens: 500, timeoutMs: 10_000 });
+  if (raw === null) return null;
   const json = /\{[\s\S]*\}/.exec(raw)?.[0];
   let parsed: Record<string, unknown>;
   try {
