@@ -223,7 +223,7 @@ export function checkUpdate(raw: unknown, managed: Field[], can: { suite: boolea
   if ('problems' in checked) return { status: 422, body: { problems: checked.problems } };
   const problems: string[] = [];
   if (checked.settings.approver && !can.suite) problems.push('an approver needs the suite link (SUITE_ISSUER, SUITE_CLIENT_SECRET and DI_IDENTITY_URL) to be found in Slack');
-  if (checked.settings.watch?.length && !can.suggestions) problems.push('watched channels need suggestions to be set up (ANTHROPIC_API_KEY and PDI_URL)');
+  if (checked.settings.watch?.length && !can.suggestions) problems.push("watched channels need suggestions to be set up (a model: the organization's or ANTHROPIC_API_KEY; and PDI_URL)");
   if (problems.length) return { status: 422, body: { problems } };
   return { update: { settings: checked.settings, base: raw.base as string | null, by: { name: by.name as string, id: by.id as string }, what: raw.what as string } };
 }

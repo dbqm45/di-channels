@@ -89,24 +89,31 @@ export function suitePeople(link: SuiteLink, deps: { fetch: typeof fetch; now: (
 export const within = (find: FindSuitePerson, ms: number): FindSuitePerson => (user) =>
   Promise.race([find(user), new Promise<null>((resolve) => setTimeout(() => resolve(null), ms).unref?.())]);
 
-/** This app's own service token (client credentials), kept until 30 s before it expires. */
-function tokenSource(link: SuiteLink, call: (url: string, init: RequestInit) => Promise<Response>, now: () => number): () => Promise<string> {
+/** The suite's token endpoint did not give a token (a refusal, an error, no token). */
+export class SuiteTokenError extends Error {}
+
+/** A token of one suite client (client credentials), kept until 30 s before it expires; `reset` drops it (a 401). */
+export type TokenSource = (() => Promise<string>) & { reset: () => void };
+
+/** This app's own service token, or another client's of the same realm (the model client, suite-model.ts). */
+export function tokenSource(link: Pick<SuiteLink, 'issuer' | 'clientId' | 'clientSecret'>, call: (url: string, init: RequestInit) => Promise<Response>, now: () => number): TokenSource {
   let token = '';
   let tokenUntil = 0;
-  return async () => {
+  const get = async () => {
     if (token && now() < tokenUntil) return token;
     const res = await call(`${link.issuer}/protocol/openid-connect/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'client_credentials', client_id: link.clientId, client_secret: link.clientSecret }).toString(),
     });
-    if (!res.ok) throw new Error(`the suite token request answered HTTP ${res.status}`);
+    if (!res.ok) throw new SuiteTokenError(`the suite token request answered HTTP ${res.status} for ${link.clientId}`);
     const body = (await res.json()) as { access_token?: string; expires_in?: number };
-    if (!body.access_token) throw new Error('the suite gave no token');
+    if (!body.access_token) throw new SuiteTokenError('the suite gave no token');
     token = body.access_token;
     tokenUntil = now() + Math.max(10, (body.expires_in ?? 60) - 30) * 1000;
     return token;
   };
+  return Object.assign(get, { reset: () => void (token = '') });
 }
 
 /** The Slack user of a suite person (`sub`), or null; for messages pdi sends to a person it knows only by `sub`. */

@@ -1,5 +1,6 @@
 import { DATA_RULE, asPromptData } from './prompt-data.ts';
-import type { ClassifierLink, Candidate, DecisionDraft } from './suggest.ts';
+import type { Candidate, DecisionDraft } from './suggest.ts';
+import type { Ask } from './model.ts';
 
 /**
  * "Summarize thread": a person asks for it from a message shortcut; the app reads that thread (the bot must be in the
@@ -91,22 +92,9 @@ Use the messages' own words and language. Never add facts they do not contain. $
 const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** The model's reading of a thread, or null when it fails or answers in a shape that cannot be used. */
-export async function summarize(link: ClassifierLink, thread: string): Promise<Summary | null> {
-  let res: Response;
-  try {
-    res = await (link.fetch ?? fetch)('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': link.apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: link.model, max_tokens: 900, system: SYSTEM, messages: [{ role: 'user', content: `<thread>\n${thread}\n</thread>` }] }),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(link.timeoutMs ?? 20_000),
-    });
-  } catch {
-    return null;
-  }
-  if (!res.ok) return null;
-  const answer = (await res.json().catch(() => undefined)) as { content?: { type?: string; text?: string }[] } | undefined;
-  const json = /\{[\s\S]*\}/.exec(answer?.content?.find((c) => c.type === 'text')?.text ?? '')?.[0];
+export async function summarize(ask: Ask, thread: string): Promise<Summary | null> {
+  const raw = await ask({ system: SYSTEM, user: `<thread>\n${thread}\n</thread>`, maxTokens: 900, timeoutMs: 20_000 });
+  const json = /\{[\s\S]*\}/.exec(raw ?? '')?.[0];
   let p: Record<string, any>;
   try {
     p = JSON.parse(json ?? '');

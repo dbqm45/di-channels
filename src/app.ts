@@ -6,6 +6,9 @@ import { SUMMARY_PATH, connectionsSummary, consoleSignatureProblem, organization
 import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal, decisionText, parseDecision, threadReply, type DecisionState } from './decision.ts';
 import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, looksLikeDecision, looksLikeProblem, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
+import { providerAsk, type Ask } from './model.ts';
+import { MODEL_PATH, isPerson, type SuiteModel, type SuiteModelConfig, type Unavailable } from './suite-model.ts';
+import { isGatewayModel } from './gateway.ts';
 import type { Marks } from './marks.ts';
 import { applied, checkUpdate, effective, noSettings, slackInstall, type EnvSettings, type SettingsStore } from './settings.ts';
 import { SUMMARIZE_CALLBACK, rootAndNewest, summarize, summaryText, threadText, type ThreadMessage } from './thread.ts';
@@ -24,8 +27,14 @@ export interface Config {
   modalTimeoutMs?: number;
   /** DI Decision (pdi) receiving "Report a problem" (`problem.reported`); without it the shortcut says it is not set up. */
   pdi?: PdiLink;
-  /** Automatic suggestions in listed channels (needs `pdi`); without it Slack events are acknowledged and ignored. */
-  suggest?: { watch?: string[]; classifier: ClassifierLink };
+  /**
+   * Automatic suggestions in listed channels (needs `pdi`) and thread summaries; without it Slack events are
+   * acknowledged and ignored. `classifier` is the installation's own model (ANTHROPIC_API_KEY); without it only the
+   * organization's model (`model`) answers.
+   */
+  suggest?: { watch?: string[]; classifier?: ClassifierLink };
+  /** The organization's model (AN14): read with the suite link; the console's model routes only with its `secret`. */
+  model?: SuiteModelConfig;
   /** "Waiting for you" from DI Decision (step 17); without it POST /pdi/waiting is 404. */
   waiting?: WaitingConfig;
   /** The suite identity service, to send the suite person as the author (ADR 17); without it the Slack name. */
@@ -48,6 +57,7 @@ export interface Request {
 export interface Response {
   status: number;
   body?: unknown;
+  headers?: Record<string, string>;
 }
 
 export interface Deps {
@@ -66,6 +76,8 @@ export interface Deps {
   slackHealth?: SlackHealth;
   /** The settings file (settings.ts); without it the defaults and the environment apply, and nothing can change them. */
   settings?: SettingsStore;
+  /** The organization's model (suite-model.ts), made from `Config.model` and the suite link. */
+  suiteModel?: SuiteModel;
 }
 
 /** How long the modal waits for the suite person before sending the question with the Slack name. */
@@ -96,6 +108,7 @@ export async function handle(req: Request, cfg: Config, deps: Deps): Promise<Res
   if (req.method === 'GET' && req.path === '/health') return ok({ ok: true });
   if (req.method === 'GET' && req.path === SUMMARY_PATH) return connections(req, cfg, deps);
   if ((req.method === 'GET' || req.method === 'PUT') && req.path === SETTINGS_PATH) return channelsSettings(req, cfg, deps);
+  if (req.path.startsWith(`${MODEL_PATH}/`)) return modelRoute(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/waiting') return waiting(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/asked') return asked(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/digest') return digest(req, cfg, deps);
@@ -194,6 +207,58 @@ async function channelsSettings(req: Request, cfg: Config, deps: Deps): Promise<
   });
 }
 
+const MODEL_ROUTES: Record<string, string> = { models: 'GET', check: 'POST', status: 'GET' };
+
+/**
+ * The console's model routes (AN14, contract 0.40.0 `model-connection`): the model list, "Check the model" and the
+ * app's AI state, signed over `<METHOD>.<path with query>.<body>` with SUITE_MODEL_SECRET. They exist only with it.
+ */
+async function modelRoute(req: Request, cfg: Config, deps: Deps): Promise<Response> {
+  const route = req.path.slice(MODEL_PATH.length + 1);
+  const model = deps.suiteModel;
+  const secret = cfg.model?.secret;
+  if (!model || !secret || MODEL_ROUTES[route] !== req.method) return { status: 404 };
+  const noStore = { 'cache-control': 'no-store' };
+  const pathWithQuery = req.query ? `${req.path}?${req.query}` : req.path;
+  const problem = consoleSignatureProblem(secret, req.headers['x-di-timestamp'], `${req.method}.${pathWithQuery}.${req.body}`, req.headers['x-di-signature'], deps.now());
+  if (problem) {
+    deps.log(`refused a console request: ${problem}`);
+    return { status: 401 };
+  }
+  // Counted only once signed: a stranger cannot use up the console's minute; the console cannot flood the gateway.
+  if (!model.admit()) return { status: 429, body: { error: 'too many requests: try again in a minute' }, headers: { ...noStore, 'retry-after': '60' } };
+  const organization = organizationOf(req.query ?? '');
+  if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' }, headers: noStore };
+  if (organization !== model.settings.organization) return { status: 404 };
+  const answer = (v: object | Unavailable): Response =>
+    'unavailable' in v ? { status: v.unavailable, body: { error: v.message }, headers: { ...noStore, ...(v.unavailable === 503 && { 'retry-after': '60' }) } } : { status: 200, body: v, headers: noStore };
+  if (route === 'models') return answer(await model.list());
+  if (route === 'status') return answer(await model.status(cfg.suggest?.classifier?.model));
+  let body: unknown;
+  try {
+    body = JSON.parse(req.body);
+  } catch {
+    body = undefined;
+  }
+  const r = body as { model?: unknown; by?: unknown } | undefined;
+  if (!r || typeof r !== 'object' || Array.isArray(r) || Object.keys(r).sort().join() !== 'by,model' || !isGatewayModel(r.model) || !isPerson(r.by))
+    return { status: 400, body: { error: 'the body must be { "model": <a model id>, "by": { "name": …, "id": … } } and nothing else' }, headers: noStore };
+  deps.log(`the console checks the organization's model ${r.model}`);
+  return answer(await model.check(r.model, r.by));
+}
+
+/**
+ * The model for suggestions and summaries now (AN14, DS5): the organization's gateway when it set one (then never the
+ * installation's key), else ANTHROPIC_API_KEY; `off` says why there is none (for the log, never for the channel).
+ */
+async function modelNow(cfg: Config, deps: Deps): Promise<{ ask: Ask } | { off: string; notSetUp?: true }> {
+  const choice = deps.suiteModel ? await deps.suiteModel.choice() : { env: true as const };
+  if ('ask' in choice) return { ask: choice.ask };
+  if ('off' in choice) return { off: choice.text };
+  const own = cfg.suggest?.classifier;
+  return own ? { ask: providerAsk({ ...own, fetch: deps.fetch }) } : { off: 'the organization set no model and ANTHROPIC_API_KEY is not set', notSetUp: true };
+}
+
 const otherTeam = (cfg: Config, team: string | undefined) => !!cfg.slackTeam && team !== cfg.slackTeam;
 
 async function command(form: URLSearchParams, cfg: Config, deps: Deps): Promise<Response> {
@@ -254,12 +319,13 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   const { channel, user, text, ts } = m;
   const threadTs = m.thread_ts ?? ts;
   const link = `https://slack.com/app_redirect?team=${encodeURIComponent(e.team_id ?? '')}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(ts)}`;
-  const classifier = cfg.suggest.classifier;
   deps.defer(
     (reply ? threadBefore(deps, cfg.slackBotToken, channel, threadTs, ts) : Promise.resolve(undefined)).then(async (thread) => {
       // A short agreement means nothing without its thread: when the thread cannot be read, judge only a full message.
       if (reply && thread === undefined && !looksLikeCandidate(text)) return deps.log('suggestion: a short reply without its thread, not judged');
-      const found = await classify({ ...classifier, fetch: deps.fetch }, text, thread);
+      const model = await modelNow(cfg, deps);
+      if ('off' in model) return deps.log(`suggestion: no model: ${model.off}`);
+      const found = await classify(model.ask, text, thread);
       if (!found) return deps.log('suggestion: nothing to suggest, or the model did not answer');
       if (!(found.kind === 'decision' ? on.decisions : on.problems)) return deps.log(`suggestion: ${found.kind} suggestions are off`);
       const ref = found.kind === 'decision' ? { link, decision: { statement: found.statement, why: found.why }, at: { channel, ts } } : { link, candidate: { title: found.title, who: found.who, cannot: found.cannot, impact: found.impact } };
@@ -379,9 +445,13 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     const rootTs = p.message?.thread_ts ?? p.message?.ts ?? '';
     const team = p.team?.id ?? '';
     const link = messageLink(p.team?.domain, channel, rootTs) ?? `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(rootTs)}`;
-    const classifier = cfg.suggest.classifier;
     deps.defer(
       (async () => {
+        const model = await modelNow(cfg, deps);
+        if ('off' in model) {
+          deps.log(`summary: no model: ${model.off}`);
+          return void (await answer({ text: model.notSetUp ? 'Summaries are not set up for this workspace yet. Ask the person who installed DI Suite.' : "Summaries are off right now: your organization's model cannot be used. Ask the person who looks after DI Suite." }));
+        }
         const read = await readReplies(deps, cfg.slackBotToken, channel, rootTs);
         if (!read.ok) {
           deps.log(`summary: could not read the thread: ${read.error}`);
@@ -389,7 +459,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
         }
         const text = summaryText(read.messages);
         if (!text) return void (await answer({ text: 'There is nothing to summarize in this thread yet.' }));
-        const s = await summarize({ ...classifier, fetch: deps.fetch }, text);
+        const s = await summarize(model.ask, text);
         if (!s) {
           deps.log('summary: the model did not answer');
           return void (await answer({ text: 'I could not summarize this thread right now. Try again in a moment.' }));

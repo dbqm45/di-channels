@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { asPromptData } from '../src/prompt-data.ts';
 import { classify } from '../src/suggest.ts';
 import { summarize, threadText } from '../src/thread.ts';
+import { providerAsk } from '../src/model.ts';
 
 // AN5 (suite plan §3c): a message from Slack is data in the model's prompt and cannot close the app's own frame.
 const count = (text: string, re: RegExp) => (text.match(re) ?? []).length;
@@ -14,7 +15,7 @@ async function sentFor(text: string) {
     body = JSON.parse(String(init?.body));
     return new Response(JSON.stringify({ content: [{ type: 'text', text: '{"kind":"none"}' }] }), { status: 200 });
   }) as typeof fetch;
-  await classify({ apiKey: 'k', model: 'm', fetch: fakeFetch }, text);
+  await classify(providerAsk({ apiKey: 'k', model: 'm', fetch: fakeFetch }), text);
   assert.ok(body);
   return { system: body.system, content: body.messages[0]!.content };
 }
@@ -54,14 +55,14 @@ describe('AN5: Slack text in the model prompt', () => {
       threadSystem = JSON.parse(String(init?.body)).system;
       return new Response('{}', { status: 500 });
     }) as typeof fetch;
-    await summarize({ apiKey: 'k', model: 'm', fetch: fakeFetch }, '<message from="U1">hi</message>');
+    await summarize(providerAsk({ apiKey: 'k', model: 'm', fetch: fakeFetch }), '<message from="U1">hi</message>');
     assert.match(threadSystem, /Only the app writes the tags/);
     let replySystem = '';
     const replyFetch = (async (_url: string | URL, init?: RequestInit) => {
       replySystem = JSON.parse(String(init?.body)).system;
       return new Response('{}', { status: 500 });
     }) as typeof fetch;
-    await classify({ apiKey: 'k', model: 'm', fetch: replyFetch }, 'Agreed', '<message from="U1">hi</message>');
+    await classify(providerAsk({ apiKey: 'k', model: 'm', fetch: replyFetch }), 'Agreed', '<message from="U1">hi</message>');
     assert.match(replySystem, /reply in a thread/);
     assert.match(replySystem, /Only the app writes the tags/);
   });

@@ -28,7 +28,7 @@ Bez `PDI_URL` skrót tylko informuje, że zgłaszanie nie jest skonfigurowane.
 
 **Automatyczne propozycje „Report it?”** (etap 1: problemy). Na obserwowanych kanałach (ustawienia, niżej) aplikacja
 dostaje wiadomości (Events API, `message.channels`). Tani filtr (długość i słowa nazywające awarię lub blokadę, po
-polsku i angielsku) wybiera kandydatów; model (`ANTHROPIC_API_KEY`, domyślnie `claude-haiku-5-5`) ocenia jedną
+polsku i angielsku) wybiera kandydatów; model (model organizacji z suity, niżej, albo `ANTHROPIC_API_KEY`, domyślnie `claude-haiku-5-5`) ocenia jedną
 wiadomość i podpowiada pola. Prywatnie, tylko autorowi wiadomości, pojawia się „Report it? / Not now”; „Report it”
 otwiera to samo okno „Report a problem” z wypełnionymi polami do poprawienia. **Nic nie jest zapisywane bez
 kliknięcia człowieka** i bez jego zatwierdzenia okna. Do modelu trafia tekst wiadomości z kanału na liście, a dla
@@ -63,8 +63,8 @@ dłuższy wątek skraca się w środku — zostaje pierwsza wiadomość (o czym 
 znacznik mówi, ile pominięto. Aplikacja odpowiada **prywatnie, tylko osobie, która
 kliknęła**: 2–4 zdania podsumowania oraz przyciski „Save decision” (gdy wątek stwierdza decyzję) i „Report it” (gdy
 opisuje problem), z polami wypełnionymi do poprawienia. Zapis dalej wymaga zatwierdzenia okna. To akcja
-wywołana przez człowieka, więc działa na każdym kanale z aplikacją, nie tylko na obserwowanych; wymaga
-`ANTHROPIC_API_KEY`. Do modelu idzie tekst wątku (bez wiadomości botów, autorzy tylko jako identyfikatory), nic nie
+wywołana przez człowieka, więc działa na każdym kanale z aplikacją, nie tylko na obserwowanych; wymaga modelu
+(organizacji albo `ANTHROPIC_API_KEY`). Do modelu idzie tekst wątku (bez wiadomości botów, autorzy tylko jako identyfikatory), nic nie
 jest logowane ani przechowywane.
 
 **„Czeka na Ciebie” z DI Decision** (krok 17): pdi wysyła nową pozycję skrzynki (bramka, PR, triaż, ocena skutku) na
@@ -127,15 +127,20 @@ npm start
 | `DI_CHANNELS_WORKSPACES` | opcjonalnie: `KANAŁ=przestrzeń,…` (np. `C0123ABCD=mobile`); reszta kanałów → przestrzeń domyślna |
 | `PDI_URL` | „Report a problem”: adres pdi (https; http tylko dla localhost); razem z `PDI_DI_CHANNELS_SIGNING_SECRET` |
 | `PDI_DI_CHANNELS_SIGNING_SECRET` | „Report a problem”: sekret nadawcy `di-channels` w pdi (`PDI_DI_CHANNELS_SIGNING_SECRET` po stronie pdi); to inny sekret niż `PDI_CHANNELS_SIGNING_SECRET` (ten podpisuje wiadomości z pdi do Channels) |
-| `DI_CHANNELS_WATCH` | opcjonalnie, wygrywa z ustawieniami: kanały publiczne do obserwowania, `C0123ABCD,C0456EFGH`; wymaga `ANTHROPIC_API_KEY` i `PDI_URL` |
-| `ANTHROPIC_API_KEY` | propozycje i podsumowania: klucz API modelu (nigdy w logu) |
+| `DI_CHANNELS_WATCH` | opcjonalnie, wygrywa z ustawieniami: kanały publiczne do obserwowania, `C0123ABCD,C0456EFGH`; wymaga modelu (organizacji albo `ANTHROPIC_API_KEY`) i `PDI_URL` |
+| `ANTHROPIC_API_KEY` | propozycje i podsumowania, gdy organizacja nie wskazała modelu: klucz API dostawcy (nigdy w logu); przy połączeniu organizacji nieużywany |
 | `DI_CHANNELS_CLASSIFIER_MODEL` | opcjonalnie: model do oceny wiadomości; domyślnie `claude-haiku-5-5` |
 | `PDI_CHANNELS_SIGNING_SECRET` | „czeka na Ciebie”: ten sam sekret co w pdi |
 | `DI_CHANNELS_APPROVER` | opcjonalnie, wygrywa z ustawieniami: identyfikator zatwierdzającego zapasowego w Slacku (`U…`; profil → ⋮ → Copy member ID) |
 | `DI_CHANNELS_TIMEZONE` | opcjonalnie, wygrywa z ustawieniami: strefa godzin ciszy; godziny są wtedy stałe, 18:00–8:00 i weekendy |
 | `SUITE_CONNECTIONS_SECRET` | stan połączenia ze Slackiem dla Admin Console suity (ekran Connections): ten sam sekret co `CONNECTIONS_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki; razem z `SUITE_ORGANIZATION` |
 | `SUITE_ADMIN_SECRET` | ustawienia z Admin Console suity (ekran Channels): ten sam sekret co `CHANNELS_ADMIN_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki, inny niż `SUITE_CONNECTIONS_SECRET`; razem z `SUITE_ORGANIZATION` |
-| `SUITE_ORGANIZATION` | alias organizacji suity, którą obsługuje ta instalacja |
+| `SUITE_ORGANIZATION` | alias organizacji suity, którą obsługuje ta instalacja; z połączeniem z suitą (`SUITE_ISSUER`, `SUITE_CLIENT_SECRET`, `DI_IDENTITY_URL`) włącza model organizacji |
+| `SUITE_MODEL_SECRET` | lista modeli, „Check the model” i stan AI dla Admin Console (ekran modelu): ten sam sekret co `MODEL_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki, inny niż pozostałe sekrety konsoli |
+| `SUITE_MODEL_CLIENT_SECRET` | gateway z `auth: suite_token`: sekret klienta `di-channels-model` w realmie suity (`SUITE_CLIENT_SECRET_DI_CHANNELS_MODEL` w di-identity) |
+| `SUITE_MODEL_CLIENT_ID` | opcjonalnie: klient modelu; domyślnie `di-channels-model` |
+| `DI_CHANNELS_AI_GATEWAY_KEY` | gateway z `auth: app_key`: klucz do gatewaya organizacji (nigdy klucz dostawcy, nigdy w logu) |
+| `DI_CHANNELS_AI_GATEWAY_ALLOW_PRIVATE` | opcjonalnie `1`: gateway może być w sieci prywatnej (i na `http://localhost`); domyślnie tylko adresy publiczne |
 | `PORT` | domyślnie 3100 |
 
 ### Stan połączenia dla Admin Console
@@ -147,6 +152,36 @@ dla obsługiwanej organizacji ma Slacka: `connected`, `expired` (Slack odrzucił
 …) albo `error` (ostatnie wywołanie API Slacka się nie udało), liczbę kanałów z `DI_CHANNELS_WORKSPACES` i czas
 ostatniego udanego wywołania API (pamiętany w procesie). Inna organizacja dostaje pustą listę. Nigdy tokenu,
 identyfikatora kanału ani treści ze Slacka. Bez tych zmiennych trasy nie ma (404), a aplikacja działa jak dotąd.
+
+### Model organizacji (AN14)
+
+Model wskazuje organizacja (decyzja DS5, kontrakt suity 0.40.0, `model-connection`): jej admin ustawia w Admin Console
+adres własnego gatewaya albo API dostawcy, sposób uwierzytelnienia i modele; di-identity trzyma to bez żadnego klucza.
+Z połączeniem z suitą i `SUITE_ORGANIZATION` DI Channels czyta je tokenem swojego konta usługowego (klient
+`di-channels`, rola `di-identity:model-connection-reader`) z `GET <DI_IDENTITY_URL>/api/suite/model-connection?organization=<alias>`,
+co 5 minut (po błędzie ponawia po minucie i używa ostatniej znanej odpowiedzi). Pierwszeństwo:
+
+- **Organizacja ustawiła model**: propozycje i podsumowania idą tylko do jej gatewaya, modelem szybkim, gdy go wybrała,
+  inaczej domyślnym; `ANTHROPIC_API_KEY` nie jest wtedy używany. Protokół (`anthropic`: `POST /v1/messages`, `openai`:
+  `POST /v1/chat/completions`) wykryła konsola przy odczycie listy modeli. Przy `auth: suite_token` gateway dostaje
+  token klienta `di-channels-model` (bez żadnej roli w suicie, audience `di-model-gateway`; nigdy token konta
+  usługowego), przy `auth: app_key` klucz z `DI_CHANNELS_AI_GATEWAY_KEY`. Bez potrzebnego sekretu albo gdy model
+  zniknął z listy gatewaya, AI jest wyłączone, a log i konsola mówią dlaczego.
+- **Organizacja nie ustawiła modelu** (404): jak dotąd, `ANTHROPIC_API_KEY`, a bez niego AI nie działa.
+- **Usługa tożsamości jeszcze ani razu nie odpowiedziała**: nic nie idzie do żadnego modelu, dopóki nie odpowie.
+
+Każde wywołanie gatewaya przechodzi przez `src/gateway-fetch.ts` (te same zasady co w DI Definition): tylko https
+(http tylko do localhost przy `DI_CHANNELS_AI_GATEWAY_ALLOW_PRIVATE=1`), bez danych logowania w adresie, każdy adres z
+DNS publiczny (chyba że instalacja dopuści sieć prywatną), połączenie do sprawdzonego adresu, bez przekierowań, limit
+czasu i rozmiaru odpowiedzi. Do gatewaya idzie ten sam tekst co wcześniej do dostawcy; w logu jest tylko stała
+przyczyna błędu (`unauthorized`, `timeout`, …), nigdy treść wiadomości, odpowiedzi ani klucza.
+
+Z `SUITE_MODEL_SECRET` konsola pyta DI Channels o listę modeli (`GET /api/suite/model-connection/models`), sprawdzenie
+modelu (`POST …/check` z `{ "model", "by": { "name", "id" } }`, jedno krótkie zapytanie o odpowiedź w schemacie JSON;
+wynik nie jest zapisywany) i stan AI (`GET …/status`: źródło `suite` / `env` / `none`, `on` / `off` z przyczyną, klucz
+`present` / `missing` / `not_needed`), każde z `?organization=<alias>`, podpisane `X-DI-Signature: v1=HMAC-SHA256(sekret,
+"<timestamp>.<METODA>.<ścieżka z zapytaniem>.<treść>")` (okno 5 minut, inaczej 401), do 30 żądań na minutę (potem 429),
+odpowiedzi z `cache-control: no-store`. Inna organizacja 404; bez sekretu tras nie ma (404).
 
 ### Ustawienia powiadomień (Admin Console, ekran Channels)
 

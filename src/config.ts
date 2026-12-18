@@ -2,6 +2,8 @@ import { MIN_SECRET_LENGTH } from './connections.ts';
 import type { Config } from './app.ts';
 import { watchFrom } from './suggest.ts';
 import { validTimeZone } from './settings.ts';
+import type { SuiteLink } from './suite.ts';
+import type { SuiteModelConfig } from './suite-model.ts';
 
 /** Configuration from the environment; a missing setting stops the start with its name (never its value). */
 export function configFrom(env: Record<string, string | undefined>): Config {
@@ -20,6 +22,8 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     if (!channel || !ws || !/^[A-Z0-9]{2,20}$/.test(channel) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(ws)) throw new Error(`DI_CHANNELS_WORKSPACES: "${pair}" is not CHANNEL_ID=workspace`);
     workspaces[channel] = ws;
   }
+  const suite = suiteFrom(env);
+  const model = modelFrom(env, suite.suite);
   return {
     slackSigningSecret: need('SLACK_SIGNING_SECRET'),
     slackBotToken: need('SLACK_BOT_TOKEN'),
@@ -27,9 +31,10 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     definition: { url, secret: need('CI_CHANNELS_SIGNING_SECRET') },
     workspaces,
     ...pdiFrom(env),
-    ...suggestFrom(env),
+    ...suggestFrom(env, !!model.model),
     ...waitingFrom(env),
-    ...suiteFrom(env),
+    ...suite,
+    ...model,
     ...suiteConnectionsFrom(env),
     ...suiteAdminFrom(env),
   };
@@ -45,29 +50,66 @@ function pdiFrom(env: Record<string, string | undefined>): Pick<Config, 'pdi'> {
 }
 
 /**
- * The model behind suggestions and summaries (`ANTHROPIC_API_KEY`). The watched channels come from the settings
- * (AC4); `DI_CHANNELS_WATCH`, when set, wins over them and needs the key and "Report a problem" (`PDI_URL`).
+ * The model behind suggestions and summaries: the organization's (AN14, `model` below) or the installation's own
+ * (`ANTHROPIC_API_KEY`). The watched channels come from the settings (AC4); `DI_CHANNELS_WATCH`, when set, wins over
+ * them and needs a model and "Report a problem" (`PDI_URL`).
  */
-function suggestFrom(env: Record<string, string | undefined>): Pick<Config, 'suggest'> {
+function suggestFrom(env: Record<string, string | undefined>, suiteModel: boolean): Pick<Config, 'suggest'> {
   const watch = watchFrom(env.DI_CHANNELS_WATCH);
   const apiKey = env.ANTHROPIC_API_KEY?.trim();
-  if (!watch.length && !apiKey) return {};
-  if (!apiKey) throw new Error('DI_CHANNELS_WATCH needs ANTHROPIC_API_KEY');
+  if (!watch.length && !apiKey && !suiteModel) return {};
+  if (!apiKey && !suiteModel) throw new Error("DI_CHANNELS_WATCH needs ANTHROPIC_API_KEY or the organization's model (the suite link and SUITE_ORGANIZATION)");
   if (watch.length && !env.PDI_URL?.trim()) throw new Error('DI_CHANNELS_WATCH needs PDI_URL (suggestions end in "Report a problem")');
-  return { suggest: { ...(watch.length && { watch }), classifier: { apiKey, model: env.DI_CHANNELS_CLASSIFIER_MODEL?.trim() || 'claude-haiku-5-5' } } };
+  const classifier = apiKey ? { classifier: { apiKey, model: env.DI_CHANNELS_CLASSIFIER_MODEL?.trim() || 'claude-haiku-5-5' } } : {};
+  return { suggest: { ...(watch.length && { watch }), ...classifier } };
 }
+
+/**
+ * The organization's model (AN14, suite-model.ts): read whenever the suite link and SUITE_ORGANIZATION are set. The
+ * model client's secret, the app's gateway key and the console's secret are each optional here; what is missing shows
+ * as the reason the console gives (`no_key`) or as routes that do not exist.
+ */
+function modelFrom(env: Record<string, string | undefined>, suite: SuiteLink | undefined): Pick<Config, 'model'> {
+  const organization = env.SUITE_ORGANIZATION?.trim();
+  const secret = env.SUITE_MODEL_SECRET?.trim();
+  const named = ['SUITE_MODEL_SECRET', 'SUITE_MODEL_CLIENT_SECRET', 'DI_CHANNELS_AI_GATEWAY_KEY'].filter((n) => env[n]?.trim());
+  if (named.length && (!suite || !organization)) throw new Error(`${named[0]} needs the suite link (SUITE_ISSUER, SUITE_CLIENT_SECRET, DI_IDENTITY_URL) and SUITE_ORGANIZATION`);
+  if (!suite || !organization) return {};
+  if (!ORGANIZATION.test(organization)) throw new Error('SUITE_ORGANIZATION must be a suite organization alias');
+  if (secret && secret.length < MIN_SECRET_LENGTH) throw new Error(`SUITE_MODEL_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
+  if (secret && [env.SUITE_CONNECTIONS_SECRET?.trim(), env.SUITE_ADMIN_SECRET?.trim()].includes(secret)) throw new Error('SUITE_MODEL_SECRET must differ from SUITE_CONNECTIONS_SECRET and SUITE_ADMIN_SECRET');
+  const allow = env.DI_CHANNELS_AI_GATEWAY_ALLOW_PRIVATE?.trim();
+  if (allow && allow !== '1' && allow !== '0') throw new Error('DI_CHANNELS_AI_GATEWAY_ALLOW_PRIVATE must be 1 or 0');
+  const modelClientId = env.SUITE_MODEL_CLIENT_ID?.trim() || `${suite.clientId}-model`;
+  if (!/^[a-z][a-z0-9-]{1,40}$/.test(modelClientId)) throw new Error('SUITE_MODEL_CLIENT_ID must be a suite client id');
+  const clientSecret = env.SUITE_MODEL_CLIENT_SECRET?.trim();
+  const key = env.DI_CHANNELS_AI_GATEWAY_KEY?.trim();
+  return {
+    model: {
+      organization,
+      ...(secret && { secret }),
+      ...(key && { gatewayKey: key }),
+      modelClientId,
+      ...(clientSecret && { modelClientSecret: clientSecret }),
+      allowPrivate: allow === '1',
+    } satisfies SuiteModelConfig,
+  };
+}
+
+const ORGANIZATION = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** The organization this installation serves: needed by either of the console's secrets, and only with one. */
 function organizationFrom(env: Record<string, string | undefined>, secretName: string): string | undefined {
   const organization = env.SUITE_ORGANIZATION?.trim();
   const secret = env[secretName]?.trim();
   if (!secret) {
-    if (organization && !env.SUITE_CONNECTIONS_SECRET?.trim() && !env.SUITE_ADMIN_SECRET?.trim()) throw new Error('SUITE_ORGANIZATION needs SUITE_CONNECTIONS_SECRET or SUITE_ADMIN_SECRET');
+    const suiteLink = env.SUITE_ISSUER?.trim() && env.SUITE_CLIENT_SECRET?.trim() && env.DI_IDENTITY_URL?.trim();
+    if (organization && !env.SUITE_CONNECTIONS_SECRET?.trim() && !env.SUITE_ADMIN_SECRET?.trim() && !suiteLink) throw new Error("SUITE_ORGANIZATION needs SUITE_CONNECTIONS_SECRET or SUITE_ADMIN_SECRET, or the suite link (the organization's model)");
     return undefined;
   }
   if (!organization) throw new Error(`${secretName} and SUITE_ORGANIZATION go together`);
   if (secret.length < MIN_SECRET_LENGTH) throw new Error(`${secretName} must be at least ${MIN_SECRET_LENGTH} characters`);
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(organization)) throw new Error('SUITE_ORGANIZATION must be a suite organization alias');
+  if (!ORGANIZATION.test(organization)) throw new Error('SUITE_ORGANIZATION must be a suite organization alias');
   return organization;
 }
 

@@ -5,6 +5,7 @@ import { configFrom } from '../src/config.ts';
 import { REPORT_MODAL } from '../src/report.ts';
 import { slackSignature } from '../src/slack.ts';
 import { SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, looksLikeDecision, looksLikeProblem, parseSuggestion, suggestionBlocks } from '../src/suggest.ts';
+import { providerAsk } from '../src/model.ts';
 
 const SLACK = 'slack-signing-test';
 const NOW = new Date('2026-12-06T09:30:00Z');
@@ -61,7 +62,7 @@ describe('the gate', () => {
 });
 
 describe('the classifier', () => {
-  const link = (body: unknown, status = 200) => ({ apiKey: 'k', model: 'm', fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch });
+  const link = (body: unknown, status = 200) => providerAsk({ apiKey: 'k', model: 'm', fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch });
   it('returns the fields, trimmed, with defaults for what the message did not say', async () => {
     const c = await classify(link(modelSays({ kind: 'problem', title: ' T ', cannot: 'C' })), TEXT);
     assert.deepEqual(c, { kind: 'problem', title: 'T', who: 'Unknown', cannot: 'C', impact: 'Not stated' });
@@ -78,7 +79,7 @@ describe('the classifier', () => {
   });
   it('sends the message as data inside tags, to the fixed address, with the key in a header', async () => {
     let seen: { url: string; headers: Record<string, string>; body: string } | undefined;
-    await classify({ apiKey: 'k', model: 'm', fetch: (async (url: string, init: RequestInit) => ((seen = { url, headers: init.headers as Record<string, string>, body: String(init.body) }), new Response('{}'))) as unknown as typeof fetch }, 'a'.repeat(5000));
+    await classify(providerAsk({ apiKey: 'k', model: 'm', fetch: (async (url: string, init: RequestInit) => ((seen = { url, headers: init.headers as Record<string, string>, body: String(init.body) }), new Response('{}'))) as unknown as typeof fetch }), 'a'.repeat(5000));
     assert.equal(seen!.url, 'https://api.anthropic.com/v1/messages');
     assert.equal(seen!.headers['x-api-key'], 'k');
     assert.ok(JSON.parse(seen!.body).messages[0].content.length < 2100);
