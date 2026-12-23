@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.18] - 2026-12-23
+
+### Added
+
+- **settings:** keep settings and the model per organization (#35)
+
 ## [0.1.17] - 2026-12-18
 
 ### Added
