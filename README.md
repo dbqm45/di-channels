@@ -135,7 +135,7 @@ npm start
 | `DI_CHANNELS_TIMEZONE` | opcjonalnie, wygrywa z ustawieniami: strefa godzin ciszy; godziny są wtedy stałe, 18:00–8:00 i weekendy |
 | `SUITE_CONNECTIONS_SECRET` | stan połączenia ze Slackiem dla Admin Console suity (ekran Connections): ten sam sekret co `CONNECTIONS_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki; razem z `SUITE_ORGANIZATION` |
 | `SUITE_ADMIN_SECRET` | ustawienia z Admin Console suity (ekran Channels): ten sam sekret co `CHANNELS_ADMIN_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki, inny niż `SUITE_CONNECTIONS_SECRET`; razem z `SUITE_ORGANIZATION` |
-| `SUITE_ORGANIZATION` | alias organizacji suity, którą obsługuje ta instalacja; z połączeniem z suitą (`SUITE_ISSUER`, `SUITE_CLIENT_SECRET`, `DI_IDENTITY_URL`) włącza model organizacji |
+| `SUITE_ORGANIZATION` | alias organizacji suity, którą obsługuje ta instalacja (organizacja domyślna: do niej należą dawne ustawienia i dane bez organizacji); z połączeniem z suitą (`SUITE_ISSUER`, `SUITE_CLIENT_SECRET`, `DI_IDENTITY_URL`) włącza model organizacji |
 | `SUITE_MODEL_SECRET` | lista modeli, „Check the model” i stan AI dla Admin Console (ekran modelu): ten sam sekret co `MODEL_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki, inny niż pozostałe sekrety konsoli |
 | `SUITE_MODEL_CLIENT_SECRET` | gateway z `auth: suite_token`: sekret klienta `di-channels-model` w realmie suity (`SUITE_CLIENT_SECRET_DI_CHANNELS_MODEL` w di-identity) |
 | `SUITE_MODEL_CLIENT_ID` | opcjonalnie: klient modelu; domyślnie `di-channels-model` |
@@ -187,8 +187,11 @@ odpowiedzi z `cache-control: no-store`. Inna organizacja 404; bez sekretu tras n
 
 Zasady powiadomień (kontrakt suity 0.37.0, `channels-settings`, AC4): godziny ciszy (od, do, czy weekendy są ciszą,
 strefa), zatwierdzający zapasowy (osoba suity; w Slacku znajdowany przez di-identity, więc wymaga połączenia z suitą),
-obserwowane kanały i osobne przełączniki propozycji problemów i decyzji. Są w pliku `settings.json` w
-`DI_CHANNELS_STATE_DIR` i aplikacja czyta je przy każdej wiadomości, więc zmiana nie wymaga restartu. Zmienna
+obserwowane kanały i osobne przełączniki propozycji problemów i decyzji. Każda organizacja ma własny plik
+`settings/<alias>.json` w `DI_CHANNELS_STATE_DIR` (bez `SUITE_ORGANIZATION` plik instalacji `settings.json`), a
+aplikacja czyta go przy każdej wiadomości, więc zmiana nie wymaga restartu. Dawny `settings.json` przy starcie staje
+się plikiem organizacji domyślnej (`SUITE_ORGANIZATION`), raz i nigdy w miejsce jej własnego pliku; log mówi, co się
+stało. Zmienna
 środowiskowa wygrywa: `DI_CHANNELS_TIMEZONE`, `DI_CHANNELS_APPROVER` i `DI_CHANNELS_WATCH`, gdy są ustawione, konsola
 pokazuje tylko do odczytu (`managed`). Bez zmiennej obowiązuje plik, a bez pliku wartości domyślne: cisza 18:00–8:00
 i weekendy w Europe/Warsaw, bez zatwierdzającego, bez kanałów, obie propozycje włączone.
@@ -199,8 +202,9 @@ Z `SUITE_ADMIN_SECRET` i `SUITE_ORGANIZATION` konsola czyta je przez `GET` i zmi
 pola ze środowiska, czy da się je zmienić, stan instalacji w Slacku (`auth.test`: przestrzeń i uprawnienia z
 `slack/manifest.yaml`, których token nie ma; nigdy token) i 20 ostatnich zmian z autorem. Odmowy zapisu: 409 (ktoś
 zmienił ustawienia w międzyczasie), 422 z listą problemów, 403 (pole ze środowiska albo brak `DI_CHANNELS_STATE_DIR`),
-inna organizacja 404. Plik zapisuje się atomowo (plik tymczasowy i zmiana nazwy); uszkodzony plik liczy się jak brak
-pliku i trafia do logu. Bez tych zmiennych trasy nie ma (404).
+organizacja, której instalacja nie obsługuje, 404 (dziś obsługuje jedną, `SUITE_ORGANIZATION`; plan wielu
+organizacji: `docs/plan-wielodostepnosc.md`). Plik zapisuje się atomowo (plik tymczasowy i zmiana nazwy); uszkodzony
+plik liczy się jak brak pliku i trafia do logu. Bez tych zmiennych trasy nie ma (404).
 
 ## Aplikacja w Slacku
 

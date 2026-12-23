@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { handle, SETTINGS_PATH, type Config, type Deps, type Request } from '../src/app.ts';
 import { configFrom } from '../src/config.ts';
 import { diSignature } from '../src/definition.ts';
-import { DEFAULTS, MANIFEST_SCOPES, SETTINGS_FILE, fileSettings, noSettings, settingsProblems, type SettingsStore } from '../src/settings.ts';
+import { DEFAULTS, MANIFEST_SCOPES, SETTINGS_DIR, SETTINGS_FILE, fileSettings, moveSettings, noSettings, organizationSettings, settingsPath, settingsProblems, type SettingsStore } from '../src/settings.ts';
 import { deliverAt, pdiSignature } from '../src/waiting.ts';
 import { slackSignature } from '../src/slack.ts';
 
@@ -29,6 +29,7 @@ const tempDir = () => {
 };
 
 const base: Config = {
+  organization: 'acme',
   slackSigningSecret: 'slack',
   slackBotToken: 'xoxb-test',
   definition: { url: 'https://definition.example.com', secret: 'di' },
@@ -61,7 +62,7 @@ function world(store: SettingsStore = fileSettings(tempDir(), () => {}), opts: {
     defer: (w) => void work.push(w),
     log: (m) => void logs.push(m),
     seen: new Set(),
-    settings: store,
+    settings: () => store,
     slackUserOf: async (id) => (id === OLA.id ? 'U0OLA' : null),
   };
   return { calls, logs, deps, store, settle: () => Promise.all(work) };
@@ -309,5 +310,71 @@ describe('settings, manifest and configuration', () => {
     assert.throws(() => configFrom({ ...env, SUITE_ADMIN_SECRET: 'short', SUITE_ORGANIZATION: 'acme' }), /at least 32/);
     assert.throws(() => configFrom({ ...env, SUITE_ADMIN_SECRET: other, SUITE_CONNECTIONS_SECRET: other, SUITE_ORGANIZATION: 'acme' }), /must differ/);
     assert.throws(() => configFrom({ ...env, SUITE_ORGANIZATION: 'acme' }), /needs SUITE_CONNECTIONS_SECRET or SUITE_ADMIN_SECRET/);
+  });
+});
+
+// Step 1 of docs/plan-wielodostepnosc.md: the settings of each organization in their own file; the old file becomes
+// the default organization's; the console reaches only the organizations served.
+describe('settings per organization', () => {
+  const stored = (approver: typeof OLA) => ({ settings: { approver }, updated_at: '2026-12-01T10:00:00Z', history: [] });
+
+  it("CS-12: each organization has its own file; one organization's settings are never another's", () => {
+    const dir = tempDir();
+    const stores = organizationSettings(dir, () => {});
+    stores('acme').write(stored(OLA));
+    assert.deepEqual(stores('acme').read().settings, { approver: OLA });
+    assert.deepEqual(stores('globex').read(), { settings: {}, history: [] });
+    assert.deepEqual(stores(undefined).read(), { settings: {}, history: [] }, 'nor the installation\'s own file');
+    assert.ok(existsSync(join(dir, SETTINGS_DIR, 'acme.json')));
+    assert.ok(!existsSync(join(dir, SETTINGS_FILE)));
+  });
+
+  it('CS-13: an organization that is not an alias never names a file', () => {
+    for (const bad of ['../acme', 'acme/x', 'Acme', '', '.acme']) assert.throws(() => settingsPath('/state', bad), /alias/, bad);
+    assert.equal(settingsPath('/state', 'acme'), join('/state', SETTINGS_DIR, 'acme.json'));
+    assert.equal(settingsPath('/state', undefined), join('/state', SETTINGS_FILE));
+  });
+
+  it("CS-14: the old settings.json becomes the default organization's once, never over its own file", () => {
+    const dir = tempDir();
+    assert.equal(moveSettings(dir, 'acme'), 'none');
+    writeFileSync(join(dir, SETTINGS_FILE), JSON.stringify(stored(OLA)));
+    assert.equal(moveSettings(dir, 'acme'), 'moved');
+    assert.ok(!existsSync(join(dir, SETTINGS_FILE)));
+    assert.deepEqual(organizationSettings(dir, () => {})('acme').read().settings, { approver: OLA });
+    assert.equal(moveSettings(dir, 'acme'), 'none', 'once');
+
+    const other = { name: 'Jan Kowal', id: '0b1d4c8e-9a51-4f1c-2a7e-2d3e4f5a6b7c' };
+    writeFileSync(join(dir, SETTINGS_FILE), JSON.stringify(stored(other)));
+    assert.equal(moveSettings(dir, 'acme'), 'kept');
+    assert.deepEqual(organizationSettings(dir, () => {})('acme').read().settings, { approver: OLA }, "the organization's own file wins");
+    assert.ok(existsSync(join(dir, SETTINGS_FILE)), 'the old file stays, unread');
+  });
+
+  it('CS-15: the console reaches only the organizations served, and the messages use only their settings', async () => {
+    const dir = tempDir();
+    const w = world();
+    w.deps.settings = organizationSettings(dir, () => {});
+    const globex = (method: string, body = '') => handle(consoleReq(method, body, 'organization=globex'), base, w.deps);
+    assert.equal((await globex('GET')).status, 404);
+    assert.equal((await globex('PUT', JSON.stringify(change({ approver: OLA })))).status, 404);
+    assert.ok(!existsSync(join(dir, SETTINGS_DIR, 'globex.json')), 'nothing written for an organization not served');
+
+    // An approver in another organization's file never gets the served organization's messages.
+    mkdirSync(join(dir, SETTINGS_DIR), { recursive: true });
+    writeFileSync(join(dir, SETTINGS_DIR, 'globex.json'), JSON.stringify(stored(OLA)));
+    const body = JSON.stringify({ id: 'waiting-2', type: 'gate.waiting', item: 'evt-2', kind: 'gate', summary: 'Plan ready', due: '2026-12-15', business_days: 5, where: 'sdlc open' });
+    const waiting = () => ({ method: 'POST', path: '/pdi/waiting', headers: { 'x-pdi-timestamp': TS, 'x-pdi-signature': pdiSignature(PDI, TS, body) }, body });
+    assert.deepEqual((await handle(waiting(), base, { ...w.deps, seen: new Set() })).body, { delivered: 'no_approver' });
+
+    assert.equal((await put(w, change({ approver: OLA }))).status, 200);
+    assert.ok(existsSync(join(dir, SETTINGS_DIR, 'acme.json')), "the console writes the served organization's file");
+    assert.deepEqual((await handle(waiting(), base, { ...w.deps, seen: new Set() })).body, { delivered: 'now' });
+  });
+
+  it('CS-16: SUITE_ORGANIZATION is the default organization', () => {
+    const env = { SLACK_SIGNING_SECRET: 's', SLACK_BOT_TOKEN: 'xoxb-1', DI_DEFINITION_URL: 'https://definition.example.com', CI_CHANNELS_SIGNING_SECRET: 'c' };
+    assert.equal(configFrom({ ...env, SUITE_ADMIN_SECRET: SECRET, SUITE_ORGANIZATION: 'acme' }).organization, 'acme');
+    assert.equal(configFrom(env).organization, undefined);
   });
 });

@@ -7,15 +7,21 @@ import { DECISION_MODAL, RECORD_DECISION_CALLBACK, decisionEvent, decisionModal,
 import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGGEST_REPORT_ACTION, classify, looksLikeCandidate, looksLikeDecision, looksLikeProblem, parseSuggestion, suggestionBlocks, type ClassifierLink } from './suggest.ts';
 import { sendDecision } from './report.ts';
 import { providerAsk, type Ask } from './model.ts';
-import { MODEL_PATH, isPerson, type SuiteModel, type SuiteModelConfig, type Unavailable } from './suite-model.ts';
+import { MODEL_PATH, isPerson, type SuiteModelConfig, type SuiteModels, type Unavailable } from './suite-model.ts';
+import { organizationOfPdi, organizationOfTeam, serves } from './organizations.ts';
 import { isGatewayModel } from './gateway.ts';
 import type { Marks } from './marks.ts';
-import { applied, checkUpdate, effective, noSettings, slackInstall, type EnvSettings, type SettingsStore } from './settings.ts';
+import { applied, checkUpdate, effective, noSettings, slackInstall, type EnvSettings, type SettingsStores } from './settings.ts';
 import { SUMMARIZE_CALLBACK, rootAndNewest, summarize, summaryText, threadText, type ThreadMessage } from './thread.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
 
 export interface Config {
+  /**
+   * The default organization (SUITE_ORGANIZATION): the data that has no organization of its own belongs to it, and
+   * for now it is the only organization served (organizations.ts).
+   */
+  organization?: string;
   slackSigningSecret: string;
   slackBotToken: string;
   /** Only this Slack workspace (team id) may use the app; unset: any workspace the app is installed in. */
@@ -74,10 +80,10 @@ export interface Deps {
   slackUserOf?: FindSlackUser;
   /** What the last Slack API calls said (connections.ts `trackSlack`). */
   slackHealth?: SlackHealth;
-  /** The settings file (settings.ts); without it the defaults and the environment apply, and nothing can change them. */
-  settings?: SettingsStore;
-  /** The organization's model (suite-model.ts), made from `Config.model` and the suite link. */
-  suiteModel?: SuiteModel;
+  /** Each organization's settings file (settings.ts); without it the defaults and the environment apply, unchangeable. */
+  settings?: SettingsStores;
+  /** Each organization's model (suite-model.ts), made from `Config.model` and the suite link. */
+  suiteModels?: SuiteModels;
 }
 
 /** How long the modal waits for the suite person before sending the question with the Slack name. */
@@ -136,7 +142,7 @@ function connections(req: Request, cfg: Config, deps: Deps): Response {
   }
   const organization = organizationOf(req.query ?? '');
   if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' } };
-  return ok(connectionsSummary({ organization, served: link.organization, health: deps.slackHealth ?? {}, channels: Object.keys(cfg.workspaces).length, now: deps.now() }));
+  return ok(connectionsSummary({ organization, served: serves(cfg, organization), health: deps.slackHealth ?? {}, channels: Object.keys(cfg.workspaces).length, now: deps.now() }));
 }
 
 export const SETTINGS_PATH = '/api/suite/channels-settings';
@@ -150,13 +156,16 @@ export function envSettings(cfg: Config): EnvSettings {
   };
 }
 
-/** The settings in force now, read again for every message (a change in the console needs no restart). */
-const inForce = (cfg: Config, deps: Deps) => effective(envSettings(cfg), (deps.settings ?? noSettings()).read().settings).settings;
+/** One organization's settings file; undefined without SUITE_ORGANIZATION (the installation's own). */
+const settingsOf = (deps: Deps, organization: string | undefined) => deps.settings?.(organization) ?? noSettings();
+
+/** An organization's settings in force now, read again for every message (a change in the console needs no restart). */
+const inForce = (cfg: Config, deps: Deps, organization: string | undefined) => effective(envSettings(cfg), settingsOf(deps, organization).read().settings).settings;
 
 /** The approver's Slack user: from DI_CHANNELS_APPROVER, else the settings' suite person found in Slack; null = nobody. */
-async function approverUser(cfg: Config, deps: Deps): Promise<string | null> {
+async function approverUser(cfg: Config, deps: Deps, organization: string | undefined): Promise<string | null> {
   if (cfg.waiting?.approver) return cfg.waiting.approver;
-  const person = inForce(cfg, deps).approver;
+  const person = inForce(cfg, deps, organization).approver;
   if (!person || !cfg.suite || !deps.slackUserOf) return null;
   return deps.slackUserOf(person.id);
 }
@@ -176,8 +185,8 @@ async function channelsSettings(req: Request, cfg: Config, deps: Deps): Promise<
   }
   const organization = organizationOf(req.query ?? '');
   if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' } };
-  if (organization !== link.organization) return { status: 404 };
-  const store = deps.settings ?? noSettings();
+  if (!serves(cfg, organization)) return { status: 404 };
+  const store = settingsOf(deps, organization);
   const env = envSettings(cfg);
   if (req.method === 'PUT') {
     if (!store.editable) return { status: 403, body: { error: store.reason } };
@@ -215,9 +224,9 @@ const MODEL_ROUTES: Record<string, string> = { models: 'GET', check: 'POST', sta
  */
 async function modelRoute(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   const route = req.path.slice(MODEL_PATH.length + 1);
-  const model = deps.suiteModel;
+  const models = deps.suiteModels;
   const secret = cfg.model?.secret;
-  if (!model || !secret || MODEL_ROUTES[route] !== req.method) return { status: 404 };
+  if (!models || !secret || MODEL_ROUTES[route] !== req.method) return { status: 404 };
   const noStore = { 'cache-control': 'no-store' };
   const pathWithQuery = req.query ? `${req.path}?${req.query}` : req.path;
   const problem = consoleSignatureProblem(secret, req.headers['x-di-timestamp'], `${req.method}.${pathWithQuery}.${req.body}`, req.headers['x-di-signature'], deps.now());
@@ -226,10 +235,11 @@ async function modelRoute(req: Request, cfg: Config, deps: Deps): Promise<Respon
     return { status: 401 };
   }
   // Counted only once signed: a stranger cannot use up the console's minute; the console cannot flood the gateway.
-  if (!model.admit()) return { status: 429, body: { error: 'too many requests: try again in a minute' }, headers: { ...noStore, 'retry-after': '60' } };
+  if (!models.admit()) return { status: 429, body: { error: 'too many requests: try again in a minute' }, headers: { ...noStore, 'retry-after': '60' } };
   const organization = organizationOf(req.query ?? '');
   if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' }, headers: noStore };
-  if (organization !== model.settings.organization) return { status: 404 };
+  if (!serves(cfg, organization)) return { status: 404 };
+  const model = models.of(organization);
   const answer = (v: object | Unavailable): Response =>
     'unavailable' in v ? { status: v.unavailable, body: { error: v.message }, headers: { ...noStore, ...(v.unavailable === 503 && { 'retry-after': '60' }) } } : { status: 200, body: v, headers: noStore };
   if (route === 'models') return answer(await model.list());
@@ -251,8 +261,8 @@ async function modelRoute(req: Request, cfg: Config, deps: Deps): Promise<Respon
  * The model for suggestions and summaries now (AN14, DS5): the organization's gateway when it set one (then never the
  * installation's key), else ANTHROPIC_API_KEY; `off` says why there is none (for the log, never for the channel).
  */
-async function modelNow(cfg: Config, deps: Deps): Promise<{ ask: Ask } | { off: string; notSetUp?: true }> {
-  const choice = deps.suiteModel ? await deps.suiteModel.choice() : { env: true as const };
+async function modelNow(cfg: Config, deps: Deps, organization: string | undefined): Promise<{ ask: Ask } | { off: string; notSetUp?: true }> {
+  const choice = deps.suiteModels && organization ? await deps.suiteModels.of(organization).choice() : { env: true as const };
   if ('ask' in choice) return { ask: choice.ask };
   if ('off' in choice) return { off: choice.text };
   const own = cfg.suggest?.classifier;
@@ -309,7 +319,8 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   const m = e.event;
   if (m?.type !== 'message' || m.subtype || m.bot_id || !m.user || !m.text || !m.channel || !m.ts) return ok();
   const reply = !!m.thread_ts && m.thread_ts !== m.ts;
-  const now = inForce(cfg, deps);
+  const organization = organizationOfTeam(cfg, e.team_id);
+  const now = inForce(cfg, deps, organization);
   const on = now.suggestions;
   const looks = (on.problems && looksLikeProblem(m.text)) || (on.decisions && looksLikeDecision(m.text, reply));
   if (!now.watch.includes(m.channel) || !looks) return ok();
@@ -323,7 +334,7 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
     (reply ? threadBefore(deps, cfg.slackBotToken, channel, threadTs, ts) : Promise.resolve(undefined)).then(async (thread) => {
       // A short agreement means nothing without its thread: when the thread cannot be read, judge only a full message.
       if (reply && thread === undefined && !looksLikeCandidate(text)) return deps.log('suggestion: a short reply without its thread, not judged');
-      const model = await modelNow(cfg, deps);
+      const model = await modelNow(cfg, deps, organization);
       if ('off' in model) return deps.log(`suggestion: no model: ${model.off}`);
       const found = await classify(model.ask, text, thread);
       if (!found) return deps.log('suggestion: nothing to suggest, or the model did not answer');
@@ -447,7 +458,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     const link = messageLink(p.team?.domain, channel, rootTs) ?? `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(rootTs)}`;
     deps.defer(
       (async () => {
-        const model = await modelNow(cfg, deps);
+        const model = await modelNow(cfg, deps, organizationOfTeam(cfg, team));
         if ('off' in model) {
           deps.log(`summary: no model: ${model.off}`);
           return void (await answer({ text: model.notSetUp ? 'Summaries are not set up for this workspace yet. Ask the person who installed DI Suite.' : "Summaries are off right now: your organization's model cannot be used. Ask the person who looks after DI Suite." }));
@@ -598,13 +609,13 @@ const slackApi = async (deps: Deps, token: string, method: string, body: unknown
 type Delivery = { ok: true; at: Date | null } | { ok: false; detail: string };
 
 /** A direct message to one Slack user; inside quiet hours Slack holds it until 8:00 of the next working day. */
-async function directMessage(cfg: Config, deps: Deps, user: string, text: string, label: string): Promise<Delivery> {
+async function directMessage(cfg: Config, deps: Deps, organization: string | undefined, user: string, text: string, label: string): Promise<Delivery> {
   const dm = await slackApi(deps, cfg.slackBotToken, 'conversations.open', { users: user });
   if (!dm.ok || !dm.channel?.id) {
     deps.log(`${label}: conversations.open failed: ${dm.error ?? 'no channel'}`);
     return { ok: false, detail: 'Slack did not open the direct message' };
   }
-  const later = deliverAt(deps.now(), inForce(cfg, deps).quiet_hours);
+  const later = deliverAt(deps.now(), inForce(cfg, deps, organization).quiet_hours);
   const sent = later
     ? await slackApi(deps, cfg.slackBotToken, 'chat.scheduleMessage', { channel: dm.channel.id, text, post_at: Math.floor(later.getTime() / 1000) })
     : await slackApi(deps, cfg.slackBotToken, 'chat.postMessage', { channel: dm.channel.id, text });
@@ -646,6 +657,7 @@ async function waiting(req: Request, cfg: Config, deps: Deps): Promise<Response>
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const w = parseWaiting(got.json);
+  const organization = organizationOfPdi(cfg);
   if (typeof w === 'string') return { status: 400, body: { detail: w } };
   if (deps.seen?.has(w.id)) return ok({ delivered: 'duplicate' });
   const named = await deciders(w, cfg, deps);
@@ -653,7 +665,7 @@ async function waiting(req: Request, cfg: Config, deps: Deps): Promise<Response>
     let at: Date | undefined;
     for (const user of named) {
       if (deps.seen?.has(`${w.id}:${user}`)) continue; // a retry after a partial failure reaches only the rest
-      const one = await directMessage(cfg, deps, user, waitingText(w), `waiting ${w.item}`);
+      const one = await directMessage(cfg, deps, organization, user, waitingText(w), `waiting ${w.item}`);
       if (!one.ok) return { status: 502, body: { detail: one.detail } };
       deps.seen?.add(`${w.id}:${user}`);
       at = one.at ?? at;
@@ -662,12 +674,12 @@ async function waiting(req: Request, cfg: Config, deps: Deps): Promise<Response>
     deps.log(`waiting ${w.item} (${w.stage}) to ${named.length} named: ${at ? `scheduled for ${at.toISOString()}` : 'sent'}`);
     return ok({ delivered: at ? 'scheduled' : 'now', to: named.length, ...(at && { at: at.toISOString() }) });
   }
-  const approver = await approverUser(cfg, deps);
+  const approver = await approverUser(cfg, deps, organization);
   if (!approver) {
     deps.log(`waiting ${w.item} (${w.stage}): nobody to send it to (no approver set)`);
     return ok({ delivered: 'no_approver' });
   }
-  const sent = await directMessage(cfg, deps, approver, waitingText(w), `waiting ${w.item}`);
+  const sent = await directMessage(cfg, deps, organization, approver, waitingText(w), `waiting ${w.item}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
   deps.seen?.add(w.id);
   deps.log(`waiting ${w.item} (${w.stage}): ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);
@@ -680,8 +692,9 @@ async function asked(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const a = parseAsked(got.json);
+  const organization = organizationOfPdi(cfg);
   if (typeof a === 'string') return { status: 400, body: { detail: a } };
-  const text = askedText(a, inForce(cfg, deps).quiet_hours.time_zone);
+  const text = askedText(a, inForce(cfg, deps, organization).quiet_hours.time_zone);
   const delivered: { person: string; status: string }[] = [];
   for (const person of a.people) {
     const user = await deps.slackUserOf(person);
@@ -694,7 +707,7 @@ async function asked(req: Request, cfg: Config, deps: Deps): Promise<Response> {
       delivered.push({ person, status: 'duplicate' });
       continue;
     }
-    const sent = await directMessage(cfg, deps, user, text, `asked ${a.item}`);
+    const sent = await directMessage(cfg, deps, organization, user, text, `asked ${a.item}`);
     if (sent.ok) deps.seen?.add(key);
     delivered.push({ person, status: sent.ok ? (sent.at ? 'scheduled' : 'now') : 'failed' });
   }
@@ -707,15 +720,16 @@ async function digest(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const d = parseDigest(got.json);
+  const organization = organizationOfPdi(cfg);
   if (typeof d === 'string') return { status: 400, body: { detail: d } };
   if (digestEmpty(d)) return ok({ delivered: 'empty' });
   if (deps.seen?.has(d.id)) return ok({ delivered: 'duplicate' });
   let user: string | null;
-  if ('approver' in d.to) user = await approverUser(cfg, deps);
+  if ('approver' in d.to) user = await approverUser(cfg, deps, organization);
   else if (!cfg.suite || !deps.slackUserOf) return { status: 404 };
   else user = await deps.slackUserOf(d.to.person);
   if (!user) return ok({ delivered: 'not_in_slack' });
-  const sent = await directMessage(cfg, deps, user, digestText(d, inForce(cfg, deps).quiet_hours.time_zone), `digest ${d.day}`);
+  const sent = await directMessage(cfg, deps, organization, user, digestText(d, inForce(cfg, deps, organization).quiet_hours.time_zone), `digest ${d.day}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
   deps.seen?.add(d.id);
   deps.log(`digest ${d.day}: ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);
@@ -728,11 +742,12 @@ async function escalated(req: Request, cfg: Config, deps: Deps): Promise<Respons
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const e = parseEscalated(got.json);
+  const organization = organizationOfPdi(cfg);
   if (typeof e === 'string') return { status: 400, body: { detail: e } };
   if (deps.seen?.has(e.id)) return ok({ delivered: 'duplicate' });
   const user = await deps.slackUserOf(e.to);
   if (!user) return ok({ delivered: 'not_in_slack' });
-  const sent = await directMessage(cfg, deps, user, escalatedText(e), `escalated ${e.item}`);
+  const sent = await directMessage(cfg, deps, organization, user, escalatedText(e), `escalated ${e.item}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
   deps.seen?.add(e.id);
   deps.log(`escalated ${e.item}: ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);

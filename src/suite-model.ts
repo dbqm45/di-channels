@@ -145,7 +145,6 @@ export class SuiteModel {
   /** The last answer read (`null` = none set) and until when it is used without asking again. */
   private known?: { value: ModelConnection | null; until: number };
   private retryAt = 0;
-  private recent: number[] = [];
 
   constructor(link: SuiteLink, settings: SuiteModelConfig, opts: SuiteModelOptions) {
     this.app = link.clientId;
@@ -161,15 +160,6 @@ export class SuiteModel {
 
   private now(): number {
     return this.opts.now().getTime();
-  }
-
-  /** Whether the console may ask now: SUITE_MODEL_PER_MINUTE requests a minute in this process. */
-  admit(): boolean {
-    const t = this.now();
-    this.recent = this.recent.filter((at) => t - at < 60_000);
-    if (this.recent.length >= SUITE_MODEL_PER_MINUTE) return false;
-    this.recent.push(t);
-    return true;
   }
 
   /**
@@ -353,3 +343,42 @@ function safeJson(text: string): unknown {
 
 export const isPerson = (v: unknown): v is Person =>
   isRecord(v) && Object.keys(v).sort().join() === 'id,name' && typeof v.name === 'string' && v.name.length >= 1 && v.name.length <= 120 && typeof v.id === 'string' && v.id.length >= 1 && v.id.length <= 255;
+
+/**
+ * The model of each organization the installation serves (organizations.ts): one `SuiteModel` per organization, made
+ * when first needed, so one organization's connection, cache and gateway are never another's. The installation's
+ * credentials (the model client, DI_CHANNELS_AI_GATEWAY_KEY) are the same for all of them.
+ */
+export class SuiteModels {
+  private readonly link: SuiteLink;
+  private readonly settings: SuiteModelConfig;
+  private readonly opts: SuiteModelOptions;
+  private readonly made = new Map<string, SuiteModel>();
+  private recent: number[] = [];
+
+  /** `settings.organization` is the default organization; any other gets the same settings under its own alias. */
+  constructor(link: SuiteLink, settings: SuiteModelConfig, opts: SuiteModelOptions) {
+    this.link = link;
+    this.settings = settings;
+    this.opts = opts;
+  }
+
+  /** The model of one organization (an alias the caller checked against the organizations served). */
+  of(organization: string): SuiteModel {
+    let model = this.made.get(organization);
+    if (!model) {
+      model = new SuiteModel(this.link, { ...this.settings, organization }, this.opts);
+      this.made.set(organization, model);
+    }
+    return model;
+  }
+
+  /** Whether the console may ask now: SUITE_MODEL_PER_MINUTE requests a minute in this process, all organizations. */
+  admit(): boolean {
+    const t = this.opts.now().getTime();
+    this.recent = this.recent.filter((at) => t - at < 60_000);
+    if (this.recent.length >= SUITE_MODEL_PER_MINUTE) return false;
+    this.recent.push(t);
+    return true;
+  }
+}

@@ -8,7 +8,7 @@ import { configFrom } from '../src/config.ts';
 import { diSignature } from '../src/definition.ts';
 import { GatewayFetchError, gatewayFetch, isPrivateAddress } from '../src/gateway-fetch.ts';
 import { slackSignature } from '../src/slack.ts';
-import { MODEL_CONNECTION_FAILURE_MS, MODEL_PATH, SUITE_MODEL_PER_MINUTE, SuiteModel, parseConnection, type SuiteModelConfig } from '../src/suite-model.ts';
+import { MODEL_CONNECTION_FAILURE_MS, MODEL_PATH, SUITE_MODEL_PER_MINUTE, SuiteModel, SuiteModels, parseConnection, type SuiteModelConfig } from '../src/suite-model.ts';
 import { defViolations } from './schema.ts';
 
 // AN14 for DI Channels (di-contract 0.40.0 `model-connection`, decision DS5): DI Channels reads the organization's model
@@ -344,6 +344,7 @@ describe('SuiteModel: the organization model', () => {
 const SLACK = 'slack-signing-test';
 const TS = String(NOW.getTime() / 1000);
 const cfg: Config = {
+  organization: 'acme',
   slackSigningSecret: SLACK,
   slackBotToken: 'xoxb-test',
   definition: { url: 'https://definition.example.com', secret: 'di' },
@@ -356,7 +357,7 @@ const cfg: Config = {
 function world(c: Config = cfg) {
   const work: Promise<unknown>[] = [];
   const out: string[] = [];
-  const deps: Deps = { fetch: fakeFetch, now: () => new Date(clock), defer: (w) => void work.push(w), log: (m) => void out.push(m), seen: new Set(), ...(c.model && c.suite && { suiteModel: new SuiteModel(c.suite, c.model, { fetch: fakeFetch, now: () => new Date(clock), log: (m) => void out.push(m) }) }) };
+  const deps: Deps = { fetch: fakeFetch, now: () => new Date(clock), defer: (w) => void work.push(w), log: (m) => void out.push(m), seen: new Set(), ...(c.model && c.suite && { suiteModels: new SuiteModels(c.suite, c.model, { fetch: fakeFetch, now: () => new Date(clock), log: (m) => void out.push(m) }) }) };
   return { deps, logs: out, settle: () => Promise.all(work) };
 }
 const consoleReq = (method: string, route: string, body = '', query = 'organization=acme', sign = SECRET): Request => ({
@@ -509,5 +510,28 @@ describe('configuration', () => {
     assert.throws(() => configFrom({ ...linked, SUITE_MODEL_CLIENT_ID: 'Bad Id' }), /SUITE_MODEL_CLIENT_ID/);
     assert.throws(() => configFrom({ ...env, DI_CHANNELS_WATCH: 'C0A' }), /needs ANTHROPIC_API_KEY or the organization's model/);
     for (const bad of [() => configFrom({ ...linked, SUITE_MODEL_SECRET: 'short-secret-value' })]) assert.throws(bad, (e: Error) => !e.message.includes('short-secret-value'));
+  });
+});
+
+// Step 1 of docs/plan-wielodostepnosc.md: one model per organization, never another organization's connection.
+describe('SuiteModels: a model per organization', () => {
+  it("SM-20: each organization is read under its own alias and cached apart; one organization's connection is never another's", async () => {
+    connection = connectionOf();
+    identityDown = false;
+    const models = new SuiteModels(suite, settingsOf(), { fetch: fakeFetch, now: () => new Date(clock), log: (m) => void logs.push(m) });
+    assert.equal(models.of('acme'), models.of('acme'), 'made once');
+    assert.notEqual(models.of('globex'), models.of('acme'));
+    assert.equal(models.of('globex').settings.organization, 'globex');
+    assert.equal((await models.of('acme').connection())?.organization, 'acme');
+    // The fake identity service knows only acme: globex's own question gets no connection, not acme's cached one.
+    assert.equal(await models.of('globex').connection(), undefined);
+    assert.ok(outside.includes(`${IDENTITY}${MODEL_PATH}?organization=globex`));
+    assert.equal(((await models.of('globex').choice()) as { off?: string }).off, 'unknown', 'nothing goes to a model for globex');
+  });
+
+  it('SM-21: the console may ask SUITE_MODEL_PER_MINUTE times a minute in all, whatever the organization', () => {
+    const models = new SuiteModels(suite, settingsOf(), { fetch: fakeFetch, now: () => new Date(clock), log: () => {} });
+    for (let i = 0; i < SUITE_MODEL_PER_MINUTE; i++) assert.ok(models.admit());
+    assert.equal(models.admit(), false);
   });
 });

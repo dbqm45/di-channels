@@ -69,6 +69,12 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
      a nie tylko dla `SUITE_ORGANIZATION`. Inna organizacja dostaje to, co dziś: 404 albo pustą listę.
    - `SUITE_ORGANIZATION` zostaje jako organizacja domyślna.
    - Testy: dwie organizacje, ustawienia i model jednej nie widać w drugiej.
+   - Zrobione 2026-12-23:
+     - `src/organizations.ts` mówi, które organizacje instalacja obsługuje i do której należy żądanie (dziś zawsze
+       domyślna);
+     - ustawienia w `settings/<alias>.json`, `moveSettings()` przenosi dawny plik bez nadpisania (dowiązanie);
+     - `SuiteModels` trzyma osobny model dla każdej organizacji, limit tras konsoli jest wspólny dla procesu;
+     - testy CS-12–CS-16, SM-20, SM-21.
 2. **Przestrzenie Slacka.**
    - Magazyn instalacji `installations.json` w `DI_CHANNELS_STATE_DIR`: `team_id` → organizacja, token bota
      zaszyfrowany AES-256-GCM (`node:crypto`, klucz `DI_CHANNELS_TOKEN_KEY`, dane powiązane: przestrzeń

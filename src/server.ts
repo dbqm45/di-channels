@@ -4,8 +4,8 @@ import { configFrom } from './config.ts';
 import { slackUsers, suitePeople } from './suite.ts';
 import { trackSlack, type SlackHealth } from './connections.ts';
 import { fileMarks, memoryMarks, stateDir, type Marks } from './marks.ts';
-import { fileSettings, noSettings } from './settings.ts';
-import { SuiteModel } from './suite-model.ts';
+import { moveSettings, noOrganizationSettings, organizationSettings } from './settings.ts';
+import { SuiteModels } from './suite-model.ts';
 
 const MAX_BODY = 64 * 1024;
 
@@ -14,7 +14,12 @@ const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 const dir = process.env.DI_CHANNELS_STATE_DIR?.trim() ? stateDir(process.env.DI_CHANNELS_STATE_DIR) : undefined;
 const shared = dir ? fileMarks(dir, { now: () => new Date(), log }) : undefined;
 const seen: Marks = shared ?? memoryMarks();
-const settings = dir ? fileSettings(dir, log) : noSettings();
+const settings = dir ? organizationSettings(dir, log) : noOrganizationSettings();
+if (dir && cfg.organization) {
+  const moved = moveSettings(dir, cfg.organization);
+  if (moved === 'moved') log(`settings: settings.json is now the settings of the organization ${cfg.organization}`);
+  if (moved === 'kept') log(`settings: settings.json is no longer read: the organization ${cfg.organization} already has its own settings`);
+}
 const SWEEP_MS = 6 * 3_600_000;
 const sweep = () => {
   try {
@@ -32,7 +37,7 @@ const slackHealth: SlackHealth = {};
 const fetchTracked = trackSlack(fetch, slackHealth, () => new Date());
 const suitePerson = cfg.suite && suitePeople(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log, slackBotToken: cfg.slackBotToken });
 const slackUserOf = cfg.suite && slackUsers(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log, slackBotToken: cfg.slackBotToken });
-const suiteModel = cfg.suite && cfg.model ? new SuiteModel(cfg.suite, cfg.model, { fetch, now: () => new Date(), log }) : undefined;
+const suiteModels = cfg.suite && cfg.model ? new SuiteModels(cfg.suite, cfg.model, { fetch, now: () => new Date(), log }) : undefined;
 const server = createServer((req, res) => {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -55,7 +60,7 @@ const server = createServer((req, res) => {
       settings,
       ...(suitePerson && { suitePerson }),
       ...(slackUserOf && { slackUserOf }),
-      ...(suiteModel && { suiteModel }),
+      ...(suiteModels && { suiteModels }),
     }).catch((e: unknown) => {
       log(`request failed: ${e instanceof Error ? e.message : 'unknown error'}`);
       return { status: 500 } as Response;

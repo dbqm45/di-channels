@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
 /**
  * The notification rules of this installation (Admin Console AC4, contract 0.37.0 `channels-settings`): quiet hours,
- * the fallback approver, the watched channels and which suggestions are on. DI Channels owns them: they live in
- * `settings.json` in DI_CHANNELS_STATE_DIR (every replica mounts it) and are read again for every message, so a
- * change made in the console needs no restart. A value set in the environment wins and the console cannot change it
+ * the fallback approver, the watched channels and which suggestions are on, for each organization. DI Channels owns
+ * them: they live in `settings/<organization>.json` in DI_CHANNELS_STATE_DIR (every replica mounts it; without
+ * SUITE_ORGANIZATION the installation's own `settings.json`) and are read again for every message, so a change made in
+ * the console needs no restart. A value set in the environment wins and the console cannot change it
  * (`managed`); without the variable the file counts, and without the file the defaults below.
  */
 export interface QuietHours {
@@ -73,7 +74,13 @@ export interface SettingsStore {
   write(next: Stored): void;
 }
 
+/** The settings of one organization (organizations.ts); undefined: the installation's own, without an organization. */
+export type SettingsStores = (organization: string | undefined) => SettingsStore;
+
 export const SETTINGS_FILE = 'settings.json';
+/** The folder of the organizations' settings in the state directory: `settings/<organization>.json`. */
+export const SETTINGS_DIR = 'settings';
+const ORGANIZATION = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const MAX_HISTORY = 20;
 export const MAX_WATCH = 20;
 const CHANNEL = /^C[A-Z0-9]{2,20}$/;
@@ -94,13 +101,21 @@ export function noSettings(): SettingsStore {
   };
 }
 
+/** Where an organization's settings live; an organization is an alias, so it never leaves the folder. */
+export function settingsPath(dir: string, organization: string | undefined): string {
+  if (organization === undefined) return join(dir, SETTINGS_FILE);
+  if (!ORGANIZATION.test(organization)) throw new Error('settings: an organization must be a suite organization alias');
+  return join(dir, SETTINGS_DIR, `${organization}.json`);
+}
+
 /**
- * `settings.json` in the state directory. A broken or unreadable file never stops a delivery: it counts as no file
- * (the defaults) and is logged; the next change from the console replaces it. A write goes to a temporary file first
- * and is renamed over the old one, so a replica never reads half a file.
+ * One organization's file in the state directory (`settingsPath`). A broken or unreadable file never stops a delivery:
+ * it counts as no file (the defaults) and is logged; the next change from the console replaces it. A write goes to a
+ * temporary file first and is renamed over the old one, so a replica never reads half a file.
  */
-export function fileSettings(dir: string, log: (msg: string) => void): SettingsStore {
-  const path = join(dir, SETTINGS_FILE);
+export function fileSettings(dir: string, log: (msg: string) => void, organization?: string): SettingsStore {
+  const path = settingsPath(dir, organization);
+  const name = organization === undefined ? SETTINGS_FILE : `${SETTINGS_DIR}/${organization}.json`;
   return {
     editable: true,
     read: () => {
@@ -108,16 +123,50 @@ export function fileSettings(dir: string, log: (msg: string) => void): SettingsS
       try {
         return storedFrom(JSON.parse(readFileSync(path, 'utf8')));
       } catch (e) {
-        log(`settings: ${SETTINGS_FILE} cannot be read, the defaults apply: ${e instanceof Error ? e.message : 'unknown error'}`);
+        log(`settings: ${name} cannot be read, the defaults apply: ${e instanceof Error ? e.message : 'unknown error'}`);
         return { settings: {}, history: [] };
       }
     },
     write: (next) => {
-      const tmp = join(dir, `.${SETTINGS_FILE}.${process.pid}.${randomBytes(4).toString('hex')}`);
+      if (organization !== undefined) mkdirSync(join(dir, SETTINGS_DIR), { recursive: true });
+      const tmp = join(path, '..', `.${organization ?? 'settings'}.${process.pid}.${randomBytes(4).toString('hex')}`);
       writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
       renameSync(tmp, path);
     },
   };
+}
+
+/** The settings of every organization in the state directory, each in its own file. */
+export const organizationSettings =
+  (dir: string, log: (msg: string) => void): SettingsStores =>
+  (organization) =>
+    fileSettings(dir, log, organization);
+
+/** Without DI_CHANNELS_STATE_DIR: the defaults for every organization, and the console may only look. */
+export const noOrganizationSettings = (): SettingsStores => () => noSettings();
+
+/**
+ * Before organizations, the one `settings.json` held the settings of the organization the installation served. At
+ * start it becomes the default organization's file, once: never over a file that organization already has (then it
+ * stays and is no longer read, and the log says so). Returns what happened, for the log.
+ */
+export function moveSettings(dir: string, organization: string): 'moved' | 'none' | 'kept' {
+  const old = join(dir, SETTINGS_FILE);
+  if (!existsSync(old)) return 'none';
+  const path = settingsPath(dir, organization);
+  mkdirSync(join(dir, SETTINGS_DIR), { recursive: true });
+  try {
+    // A hard link never replaces a file that is there: the organization's own settings always win.
+    linkSync(old, path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return 'kept';
+    // Another replica moved it first.
+    if (code === 'ENOENT') return 'none';
+    throw e;
+  }
+  rmSync(old, { force: true });
+  return 'moved';
 }
 
 /** The file's content checked field by field; what does not pass is left out (and the default applies). */
