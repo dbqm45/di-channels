@@ -135,6 +135,11 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
 6. **Akcje do DI Decision i DI Definition tylko dla obsługiwanej organizacji** (decyzja 3). W innej przestrzeni okna
    i komendy odpowiadają, że to jeszcze nie jest ustawione dla tej organizacji. Propozycje „Report it?” i „Save
    decision” w takiej przestrzeni się nie pokazują.
+   - Zrobione 2026-12-23: `linked()` w `src/app.ts` (organizacja przestrzeni = `SUITE_ORGANIZATION`); w przestrzeni
+     innej organizacji `/di-question` i skróty „Add question to a story”, „Save a decision”, „Report a problem”
+     odpowiadają „This is not set up for your organization yet.”, wysłane okno jest odrzucone bez żądania do DI Decision
+     i DI Definition, propozycje w obserwowanych kanałach się nie pokazują, a podsumowanie wątku nie ma przycisków
+     „Save decision” i „Report it”; testy AC-01–AC-04.
 7. **Wdrożenie.**
    - dbqm45/di-deploy: `DI_CHANNELS_TOKEN_KEY` (losuje `scripts/init.sh`), `SLACK_CLIENT_ID` i `SLACK_CLIENT_SECRET`
      w `env/channels.env` **[właściciel]**, ze strony aplikacji w Slacku (Basic Information).
