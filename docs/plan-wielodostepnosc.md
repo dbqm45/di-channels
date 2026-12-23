@@ -151,6 +151,9 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
      kodem wyniku (`CONSOLE_RESULTS`, konsola: `SLACK_RESULTS` w dbqm45/di-identity); test OA-07.
 8. **Dokumentacja.** README (sekcja o organizacjach), `slack-setup.md` (instalacja z konsoli), rozdział „Slack”
    w instrukcji użytkownika suity (dbqm45/pdi `docs/instrukcja-uzytkownika.md`).
+   - Zrobione 2026-12-23: README „Przestrzenie Slacka i organizacje” z tabelą, co działa w której organizacji;
+     `slack-setup.md` punkt 11 (operator raz, administrator organizacji, objawy); w pdi rozdział „Slack” z
+     podłączaniem przestrzeni firmy.
 
 ## Czego nie robi
 

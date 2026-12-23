@@ -222,6 +222,60 @@ zostaje otwarte i mówi o tym; w logu usługi jest wtedy `problem report from th
 Do modelu idzie tekst wiadomości z obserwowanego kanału (propozycje; dla odpowiedzi w wątku także do 20 wcześniejszych
 wiadomości wątku) albo całego wątku po kliknięciu „Summarize thread”; powiedz o tym zespołowi przed włączeniem.
 
+## 11. Przestrzeń Slacka każdej organizacji (Admin Console)
+
+Gdy z suity korzysta kilka firm, każda podłącza własną przestrzeń Slacka do tej samej aplikacji Slacka suity: jedna
+przestrzeń należy do jednej organizacji. Potrzebne DI Channels od 0.1.20 (powrót do konsoli od 0.1.23) i di-identity
+od 0.1.50 (wynik na stronie od 0.1.51), połączone z konsolą (`SUITE_ADMIN_SECRET`, punkt 8 i README).
+
+**Operator, raz.**
+
+1. Aplikacja Slacka (api.slack.com/apps → aplikacja suity):
+   - **OAuth & Permissions → Redirect URLs** → `https://<adres DI Channels>/slack/oauth/callback` → **Save URLs**
+     (manifest ma ten adres w `redirect_urls`);
+   - **Manage Distribution** → trzy punkty listy (adres powrotu, „Remove Hard Coded Information”, HTTPS) →
+     **Activate Public Distribution**. Aplikacja nie trafia przez to do katalogu Slacka;
+   - **Basic Information → App Credentials** → **Client ID** (dwie liczby z kropką) i **Client Secret**. Nie *App ID*
+     (`A0…`), nie *Signing Secret*.
+2. W `.env` DI Channels: `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `DI_CHANNELS_PUBLIC_URL` (ten sam adres co wyżej,
+   bez ścieżki), `DI_CHANNELS_TOKEN_KEY` (`openssl rand -base64 32`; po pierwszym podłączeniu go nie zmieniaj, bo
+   zapisanych tokenów nie da się wtedy otworzyć) i `DI_CHANNELS_STATE_DIR`. Pierwsze trzy razem albo wcale: z częścią
+   z nich usługa nie startuje. Na serwerze suity robi to `scripts/init.sh` z dbqm45/di-deploy (README tam, „DI
+   Channels: Slack z konsoli”).
+3. `SLACK_TEAM_ID` = przestrzeń z `SLACK_BOT_TOKEN`. Bez niej, gdy inna organizacja podłączy swoją, przestrzeń ze
+   zmiennych przestaje odpowiadać. Sprawdzenie bez wypisywania tokenu:
+
+   ```bash
+   sed -n 's/^SLACK_BOT_TOKEN=/Authorization: Bearer /p' .env \
+     | curl -s -H @- https://slack.com/api/auth.test | grep -oE '"(ok|team|team_id)":[^,]*'
+   ```
+
+4. Restart. Próba: w konsoli *Channels* → przycisk połączenia → **Continue in Slack** → w Slacku **Cancel**. Wracasz na
+   *Channels* z „Slack not connected: The installation was cancelled in Slack.”, a log ma `Slack install started from
+   the admin console for <organizacja>` i `Slack install for <organizacja> cancelled in Slack`.
+
+**Administrator organizacji** (rola `di-channels:admin`, w przestrzeni Slacka prawo do instalowania aplikacji):
+
+1. Admin Console → organizacja → *Channels* → **Connect Slack** → **Continue in Slack** (link działa raz, 10 minut).
+2. W Slacku wybierz przestrzeń swojej firmy (prawy górny róg strony zgody) → **Allow**.
+3. Wracasz na *Channels*: „Slack connected”, pod spodem „Installed in <przestrzeń>” i zasady powiadomień.
+4. **Disconnect Slack** odłącza ją (Slack usuwa aplikację z przestrzeni); obie czynności są w *Change log*.
+
+Organizacja domyślna ma przestrzeń ze zmiennych; „Move it to the console” instaluje aplikację w tej samej przestrzeni
+jeszcze raz i od tej chwili konsola może ją odłączyć. Nie jest to potrzebne.
+
+| Objaw | Przyczyna |
+|---|---|
+| w konsoli: „connecting Slack from the console is not set up in DI Channels (…)” | brak którejś zmiennej z punktu 2 |
+| Slack: „invalid client_id” | w `SLACK_CLIENT_ID` coś innego niż Client ID tej aplikacji (np. z aplikacji GitHub) |
+| Slack: „redirect_uri did not match any configured URIs” | adres powrotu nie dodany albo `DI_CHANNELS_PUBLIC_URL` inny niż w Redirect URLs |
+| Slack nie pozwala wybrać innej przestrzeni | dystrybucja publiczna niewłączona |
+| „This link no longer works” | link starszy niż 10 minut albo użyty drugi raz: zacznij od **Connect Slack** |
+| „This Slack workspace is already connected to another organization” | przestrzeń należy już do innej organizacji suity (także przestrzeń ze zmiennych dla innej niż domyślna) |
+| „Your organization already has another Slack workspace connected” | najpierw **Disconnect Slack**, potem nowa przestrzeń |
+| „Slack did not complete the installation” | log: `Slack install for <org> failed: …`, np. zły `SLACK_CLIENT_SECRET` (`invalid_client`) albo włączona rotacja tokenów |
+| w logu: `the bot token of a workspace of <org> cannot be opened` | zmieniony albo brakujący `DI_CHANNELS_TOKEN_KEY` |
+
 ## Gdy coś nie działa
 
 | Objaw | Przyczyna |

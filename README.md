@@ -159,6 +159,20 @@ npm start
 
 ### Przestrzenie Slacka i organizacje
 
+Jedna instalacja DI Channels obsługuje wiele organizacji suity (firm z pilota), każdą w jej własnej przestrzeni
+Slacka. Administrator organizacji podłącza przestrzeń sam, z Admin Console (*Channels* → **Connect Slack**); operator
+serwera ustawia to raz (`slack-setup.md`, punkt 11). Co działa w której organizacji:
+
+| | organizacja domyślna (`SUITE_ORGANIZATION`) | inna organizacja |
+|---|---|---|
+| przestrzeń Slacka | ze zmiennych (`SLACK_BOT_TOKEN`) albo z konsoli | tylko z konsoli |
+| ustawienia powiadomień i model AI | Admin Console → *Channels*, *AI model* | to samo, osobno dla organizacji |
+| wiadomości od DI Decision | tak | tak, gdy DI Decision wyśle je z polem `organization` tej organizacji |
+| `/di-question`, skróty, propozycje „Report it?” i „Save decision” | tak | „This is not set up for your organization yet.” (DI Definition i DI Decision obsługują dziś jedną organizację) |
+| podsumowanie wątku | z przyciskami „Save decision” i „Report it” | bez przycisków |
+
+Żadna organizacja nie widzi przestrzeni, ustawień, osób ani wiadomości innej; log nie podaje treści z żadnej z nich.
+
 Jedna przestrzeń Slacka należy do jednej organizacji suity (plan `docs/plan-wielodostepnosc.md`, krok 2). Przestrzenie
 podłączone do organizacji są w `installations.json` w `DI_CHANNELS_STATE_DIR` (plik tylko dla właściciela): `team_id`,
 organizacja, kto i kiedy podłączył oraz token bota zaszyfrowany AES-256-GCM kluczem `DI_CHANNELS_TOKEN_KEY`, z
@@ -191,8 +205,9 @@ manifeście).
 - `SLACK_BOT_TOKEN` to przestrzeń organizacji domyślnej (`SUITE_ORGANIZATION`) ze zmiennych. Przestrzeń podłączona do
   organizacji wygrywa: gdy jej token się nie otwiera (brak klucza, inny klucz), przestrzeń jest nieczynna, a nie
   obsługiwana tokenem ze zmiennych.
-- Wiadomości od DI Decision („czeka na Ciebie”, decyzje, przypomnienia) idą przestrzenią organizacji domyślnej; gdy
-  nie da się jej użyć, DI Channels odpowiada 503, a DI Decision ponawia.
+- Wiadomości od DI Decision („czeka na Ciebie”, decyzje, przypomnienia) idą przestrzenią organizacji z pola
+  `organization` (bez pola: domyślnej, wyżej); gdy jej przestrzeni nie da się użyć, DI Channels odpowiada 503, a
+  DI Decision ponawia.
 - Osoba ze Slacka jest osobą suity tylko wtedy, gdy DI Identity widzi ją w organizacji tej przestrzeni; pamięć
   podręczna osób jest osobna dla każdej przestrzeni.
 - Konsola (połączenia, ustawienia, model) obsługuje organizację domyślną i każdą z podłączoną przestrzenią. Stan
