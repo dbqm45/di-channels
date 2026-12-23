@@ -116,9 +116,22 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
      - testy OA-01–OA-06.
 4. **Konsola suity (dbqm45/di-identity).** Ekran Connections: przy DI Channels „Connect Slack” i „Disconnect”, tylko
    dla administratora organizacji. Osobny PR w di-identity.
+   - Zrobione 2026-12-23 (dbqm45/di-identity#63, wydanie 0.1.50): przyciski są na stronie Channels konsoli, nie na
+     Connections; łączyć i odłączać może tylko osoba z rolą `di-channels:admin`, a każde z tych działań trafia do
+     dziennika zmian konsoli.
 5. **Wiadomości od DI Decision z organizacją.**
    - DI Channels: pole `organization` (decyzja 4), dostarczenie przez przestrzeń tej organizacji, osoby tylko z niej.
    - dbqm45/pdi: wysyła `organization`, gdy ma `PDI_SUITE_ORGANIZATION` (jak link do pokoju Sprintdecka).
+   - Zrobione 2026-12-23 w DI Channels:
+     - `organizationOfPdi()` czyta `organization` z podpisanej treści; bez niego organizacja domyślna, alias spoza
+       wzorca to 400;
+     - organizacja bez żadnej przestrzeni dostaje 200 `no_workspace` (nie używa Slacka, DI Decision nie ponawia),
+       przestrzeń, której tokenu nie da się otworzyć, nadal 503;
+     - znaczniki „już wysłane” innej organizacji mają jej alias z przodu, więc ten sam `id` z dwóch organizacji to
+       dwie wiadomości;
+     - `DI_CHANNELS_APPROVER` (użytkownik Slacka przestrzeni ze zmiennych) dostaje wiadomości tylko organizacji
+       domyślnej; inna organizacja ma zatwierdzającego z własnych ustawień;
+     - testy PO-01–PO-05.
 6. **Akcje do DI Decision i DI Definition tylko dla obsługiwanej organizacji** (decyzja 3). W innej przestrzeni okna
    i komendy odpowiadają, że to jeszcze nie jest ustawione dla tej organizacji. Propozycje „Report it?” i „Save
    decision” w takiej przestrzeni się nie pokazują.

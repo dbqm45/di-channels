@@ -101,6 +101,12 @@ wiadomością: sekcja „In your services” (`in_your_services`) dla właścici
 nothing to do”. Wiersze zatwierdzającego mogą nazywać właścicieli usług zmiany (`owners`). Kogo informować, liczy
 pdi; ta usługa tylko formułuje wiadomość.
 
+Każda z tych wiadomości może mieć w podpisanej treści `organization` (alias organizacji suity, DI Decision dodaje
+go z `PDI_SUITE_ORGANIZATION`). Wtedy idzie przez przestrzeń Slacka tej organizacji i tylko do jej osób; bez pola
+należy do organizacji domyślnej (`SUITE_ORGANIZATION`). Organizacja bez podłączonej przestrzeni dostaje
+`{ "delivered": "no_workspace" }`, a przestrzeń, której tokenu nie da się otworzyć, 503. `DI_CHANNELS_APPROVER`
+dotyczy tylko organizacji domyślnej.
+
 Te wiadomości mają ten sam podpis co `gate.waiting` i te same godziny ciszy. Wiadomości do osób (nie do
 zatwierdzającego) działają tylko z połączeniem z suitą (sekcja 7 `slack-setup.md`).
 

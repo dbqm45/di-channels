@@ -1,4 +1,5 @@
 import type { Config, Deps } from './app.ts';
+import { ORG } from './connections.ts';
 
 /**
  * Which suite organizations this installation serves, which Slack workspace each one uses, and which organization a
@@ -10,7 +11,8 @@ import type { Config, Deps } from './app.ts';
  *   the environment's workspace needs SLACK_TEAM_ID: a request from a workspace the app does not know is ignored.
  * - Every other organization has the workspace connected to it (installations.ts, `installations.json`). A connected
  *   workspace wins over the environment's, also for the default organization.
- * - A message from DI Decision belongs to the default organization until step 5.
+ * - A message from DI Decision belongs to the organization its signed body names (`organization`, decision 4), else to
+ *   the default organization.
  */
 export interface Workspace {
   /** Slack's `team_id`; undefined for the environment's workspace without SLACK_TEAM_ID. */
@@ -52,7 +54,13 @@ export function workspaceOfOrganization(cfg: Config, deps: Pick<Deps, 'installat
   return organization === cfg.organization ? fromEnv(cfg) : undefined;
 }
 
-/** The organization of a message from DI Decision (signed with PDI_CHANNELS_SIGNING_SECRET). */
-export function organizationOfPdi(cfg: Config): string | undefined {
-  return cfg.organization;
+/**
+ * The organization of a message from DI Decision: the `organization` of its body, which PDI_CHANNELS_SIGNING_SECRET
+ * signs (decision 4 of docs/plan-wielodostepnosc.md), else the default organization (a DI Decision without
+ * PDI_SUITE_ORGANIZATION, or one from before step 5).
+ */
+export function organizationOfPdi(cfg: Config, body: unknown): { organization: string | undefined } | { problem: string } {
+  const named = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>).organization : undefined;
+  if (named === undefined) return { organization: cfg.organization };
+  return typeof named === 'string' && ORG.test(named) ? { organization: named } : { problem: 'organization: one suite organization alias' };
 }

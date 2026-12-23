@@ -236,3 +236,93 @@ describe('suite people per workspace', () => {
     assert.match(p.logs.join('\n'), /not in this Slack workspace's organization/);
   });
 });
+
+// ------------------------------------------------------------------ step 5: messages from DI Decision name their organization
+describe('messages from DI Decision for an organization', () => {
+  const PERSON = OLA.id;
+  const signed = (path: string, value: Record<string, unknown>) => {
+    const body = JSON.stringify(value);
+    return { method: 'POST', path, headers: { 'x-pdi-timestamp': TS, 'x-pdi-signature': pdiSignature(PDI, TS, body) }, body };
+  };
+  const waitingFor = (extra: Record<string, unknown> = {}) => ({ id: 'waiting-evt-1', type: 'gate.waiting', source: 'pdi', item: 'evt-1', kind: 'gate', summary: 'Plan ready', received_at: '2026-12-23T11:00:00Z', due: '2026-12-30', business_days: 5, where: 'sdlc open', to: [PERSON], ...extra });
+  const c: Config = { ...cfg, waiting: { secret: PDI, approver: 'U0APPROVER' } };
+  /** The suite person is found only in the organization the workspace belongs to (as di-identity says, SP-01). */
+  const inOrg = (w: ReturnType<typeof world>, member: string[]) => {
+    const asked: (string | undefined)[] = [];
+    w.deps.slackUserOf = async (_person, place) => {
+      asked.push(place.organization);
+      return place.organization && member.includes(place.organization) ? `U0OLA-${place.organization}` : null;
+    };
+    return asked;
+  };
+
+  it("PO-01: a message naming its organization goes through that organization's workspace, to its people only", async () => {
+    const w = world(c);
+    const asked = inOrg(w, ['globex']);
+    const r = await handle(signed('/pdi/waiting', waitingFor({ organization: 'globex' })), c, w.deps);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { delivered: 'now', to: 1 });
+    assert.deepEqual(asked, ['globex'], 'the person is looked up in globex');
+    assert.ok(w.slackTokens().length > 0 && w.slackTokens().every((t) => t === 'xoxb-globex-secret'), "only globex's token");
+    assert.ok(w.calls.some((x) => x.body.includes('U0OLA-globex')));
+
+    // Without the field: the default organization, as before step 5.
+    const d = world(c);
+    const askedDefault = inOrg(d, ['acme']);
+    assert.equal((await handle(signed('/pdi/waiting', waitingFor()), c, d.deps)).status, 200);
+    assert.deepEqual(askedDefault, ['acme']);
+    assert.ok(d.slackTokens().every((t) => t === 'xoxb-acme-env'));
+  });
+
+  it("PO-02: a person outside the named organization is not reached, also not through the default organization's approver", async () => {
+    const w = world(c);
+    inOrg(w, ['acme']);
+    const r = await handle(signed('/pdi/waiting', waitingFor({ organization: 'globex' })), c, w.deps);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { delivered: 'no_approver' }, "globex has no approver set; acme's DI_CHANNELS_APPROVER is not used");
+    assert.deepEqual(w.slackTokens(), []);
+  });
+
+  it('PO-03: an organization without any workspace is answered no_workspace (no retry); a bad alias 400; an unusable workspace 503', async () => {
+    const w = world(c);
+    inOrg(w, ['initech']);
+    const none = await handle(signed('/pdi/waiting', waitingFor({ organization: 'initech' })), c, w.deps);
+    assert.equal(none.status, 200);
+    assert.deepEqual(none.body, { delivered: 'no_workspace' });
+    assert.deepEqual(w.slackTokens(), []);
+    assert.match(w.logs.join('\n'), /for initech: no Slack workspace is connected for it/);
+    for (const bad of ['Globex', '../acme', 7, '', null]) {
+      assert.equal((await handle(signed('/pdi/waiting', waitingFor({ organization: bad })), c, w.deps)).status, 400, String(bad));
+    }
+    const dir = tempDir();
+    fileInstallations(dir, KEY, () => {}).put(globex);
+    const locked = world(c);
+    locked.deps.installations = fileInstallations(dir, OTHER_KEY, () => {});
+    assert.equal((await handle(signed('/pdi/waiting', waitingFor({ organization: 'globex' })), c, locked.deps)).status, 503);
+    assert.deepEqual(locked.slackTokens(), []);
+  });
+
+  it('PO-04: the same message id from two organizations is two messages; a repeat in one is a duplicate', async () => {
+    const w = world(c);
+    inOrg(w, ['acme', 'globex']);
+    assert.deepEqual((await handle(signed('/pdi/waiting', waitingFor()), c, w.deps)).body, { delivered: 'now', to: 1 });
+    assert.deepEqual((await handle(signed('/pdi/waiting', waitingFor({ organization: 'globex' })), c, w.deps)).body, { delivered: 'now', to: 1 });
+    assert.deepEqual((await handle(signed('/pdi/waiting', waitingFor({ organization: 'globex' })), c, w.deps)).body, { delivered: 'duplicate' });
+    assert.deepEqual((await handle(signed('/pdi/waiting', waitingFor({ organization: 'acme' })), c, w.deps)).body, { delivered: 'duplicate' }, 'naming the default organization is the same as not naming it');
+  });
+
+  it("PO-05: \"Ask team\", \"Escalate\" and a person's digest follow the organization too", async () => {
+    const w = world(c);
+    const asked = inOrg(w, ['globex']);
+    const ask = await handle(signed('/pdi/asked', { type: 'team.asked', id: 'asked-evt-1-1', item: 'evt-1', summary: 'B2', asked_by: 'Adm', people: [PERSON], options: ['approved'], closes_at: '2026-12-24T13:00:00Z', organization: 'globex' }), c, w.deps);
+    assert.deepEqual(ask.body, { delivered: [{ person: PERSON, status: 'now' }] });
+    const esc = await handle(signed('/pdi/escalated', { type: 'team.escalated', id: 'escalated-evt-1', item: 'evt-1', summary: 'B5', by: 'Adm', to: PERSON, reason: 'payments', due: '2026-12-24', organization: 'globex' }), c, w.deps);
+    assert.deepEqual(esc.body, { delivered: 'now' });
+    const dig = await handle(signed('/pdi/digest', { type: 'team.digest', id: 'digest-ola-2026-12-23', to: { person: PERSON }, day: '2026-12-23', waiting: { total: 1, items: [{ item: 'evt-1', summary: 'B2', stage: 'new', due: '2026-12-24' }] }, with_team: [], asked_of_you: [], to_discuss: { count: 0 }, unreachable: [], organization: 'globex' }), c, w.deps);
+    assert.equal(dig.status, 200, JSON.stringify(dig.body));
+    assert.deepEqual(asked, ['globex', 'globex', 'globex']);
+    assert.ok(w.slackTokens().every((t) => t === 'xoxb-globex-secret'));
+    const elsewhere = await handle(signed('/pdi/escalated', { type: 'team.escalated', id: 'escalated-evt-2', item: 'evt-2', summary: 'B5', by: 'Adm', to: PERSON, reason: 'x', due: '2026-12-24', organization: 'initech' }), c, w.deps);
+    assert.deepEqual(elsewhere.body, { delivered: 'no_workspace' });
+  });
+});

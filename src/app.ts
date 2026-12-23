@@ -180,7 +180,8 @@ const inForce = (cfg: Config, deps: Deps, organization: string | undefined) => e
 
 /** The approver's Slack user: from DI_CHANNELS_APPROVER, else the settings' suite person found in Slack; null = nobody. */
 async function approverUser(cfg: Config, deps: Deps, place: Workspace): Promise<string | null> {
-  if (cfg.waiting?.approver) return cfg.waiting.approver;
+  // DI_CHANNELS_APPROVER is a Slack user of the default organization's workspace, never of another organization's.
+  if (cfg.waiting?.approver && place.organization === cfg.organization) return cfg.waiting.approver;
   const person = inForce(cfg, deps, place.organization).approver;
   if (!person || !cfg.suite || !deps.slackUserOf) return null;
   return deps.slackUserOf(person.id, place);
@@ -784,10 +785,27 @@ async function deciders(w: Waiting, cfg: Config, deps: Deps, place: Workspace): 
   return users;
 }
 
-/** A message from DI Decision for an organization without a usable Slack workspace: refused, so DI Decision retries. */
-function noWorkspace(deps: Deps): Response {
+/**
+ * The organization a message from DI Decision is for and the Slack workspace it goes through (step 5). An organization
+ * with no workspace at all is answered 200 `no_workspace`: it does not use Slack, so DI Decision should not retry. One
+ * whose workspace cannot be used now (a token that does not open) is refused with 503, so DI Decision retries.
+ */
+type PdiPlace = { place: Workspace; key: (id: string) => string } | { refused: Response };
+function pdiPlace(cfg: Config, deps: Deps, json: unknown): PdiPlace {
+  const org = organizationOfPdi(cfg, json);
+  if ('problem' in org) return { refused: { status: 400, body: { detail: org.problem } } };
+  const place = workspaceOfOrganization(cfg, deps, org.organization);
+  if (place) {
+    // Marks of another organization's messages are kept apart: two DI Decisions may give the same id.
+    const own = org.organization && org.organization !== cfg.organization ? `${org.organization}:` : '';
+    return { place, key: (id) => `${own}${id}` };
+  }
+  if (org.organization && org.organization !== cfg.organization && !deps.installations?.organizations().includes(org.organization)) {
+    deps.log(`a message from DI Decision for ${org.organization}: no Slack workspace is connected for it`);
+    return { refused: ok({ delivered: 'no_workspace' }) };
+  }
   deps.log('a message from DI Decision: the organization has no usable Slack workspace');
-  return { status: 503, body: { detail: "the organization's Slack workspace is not connected or its token cannot be opened" } };
+  return { refused: { status: 503, body: { detail: "the organization's Slack workspace is not connected or its token cannot be opened" } } };
 }
 
 /** pdi → a direct message to who decides: the people in `to` found in Slack, else the approver (step 17, N1). */
@@ -795,21 +813,22 @@ async function waiting(req: Request, cfg: Config, deps: Deps): Promise<Response>
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const w = parseWaiting(got.json);
-  const place = workspaceOfOrganization(cfg, deps, organizationOfPdi(cfg));
-  if (!place) return noWorkspace(deps);
+  const where = pdiPlace(cfg, deps, got.json);
+  if ('refused' in where) return where.refused;
+  const { place, key } = where;
   if (typeof w === 'string') return { status: 400, body: { detail: w } };
-  if (deps.seen?.has(w.id)) return ok({ delivered: 'duplicate' });
+  if (deps.seen?.has(key(w.id))) return ok({ delivered: 'duplicate' });
   const named = await deciders(w, cfg, deps, place);
   if (named.length > 0) {
     let at: Date | undefined;
     for (const user of named) {
-      if (deps.seen?.has(`${w.id}:${user}`)) continue; // a retry after a partial failure reaches only the rest
+      if (deps.seen?.has(key(`${w.id}:${user}`))) continue; // a retry after a partial failure reaches only the rest
       const one = await directMessage(cfg, deps, place, user, waitingText(w), `waiting ${w.item}`);
       if (!one.ok) return { status: 502, body: { detail: one.detail } };
-      deps.seen?.add(`${w.id}:${user}`);
+      deps.seen?.add(key(`${w.id}:${user}`));
       at = one.at ?? at;
     }
-    deps.seen?.add(w.id);
+    deps.seen?.add(key(w.id));
     deps.log(`waiting ${w.item} (${w.stage}) to ${named.length} named: ${at ? `scheduled for ${at.toISOString()}` : 'sent'}`);
     return ok({ delivered: at ? 'scheduled' : 'now', to: named.length, ...(at && { at: at.toISOString() }) });
   }
@@ -820,7 +839,7 @@ async function waiting(req: Request, cfg: Config, deps: Deps): Promise<Response>
   }
   const sent = await directMessage(cfg, deps, place, approver, waitingText(w), `waiting ${w.item}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
-  deps.seen?.add(w.id);
+  deps.seen?.add(key(w.id));
   deps.log(`waiting ${w.item} (${w.stage}): ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);
   return ok({ delivered: sent.at ? 'scheduled' : 'now', ...(sent.at && { at: sent.at.toISOString() }) });
 }
@@ -831,8 +850,9 @@ async function asked(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const a = parseAsked(got.json);
-  const place = workspaceOfOrganization(cfg, deps, organizationOfPdi(cfg));
-  if (!place) return noWorkspace(deps);
+  const where = pdiPlace(cfg, deps, got.json);
+  if ('refused' in where) return where.refused;
+  const { place, key: mark } = where;
   if (typeof a === 'string') return { status: 400, body: { detail: a } };
   const text = askedText(a, inForce(cfg, deps, place.organization).quiet_hours.time_zone);
   const delivered: { person: string; status: string }[] = [];
@@ -842,7 +862,7 @@ async function asked(req: Request, cfg: Config, deps: Deps): Promise<Response> {
       delivered.push({ person, status: 'not_in_slack' });
       continue;
     }
-    const key = `${a.id}:${person}`;
+    const key = mark(`${a.id}:${person}`);
     if (deps.seen?.has(key)) {
       delivered.push({ person, status: 'duplicate' });
       continue;
@@ -860,11 +880,12 @@ async function digest(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const d = parseDigest(got.json);
-  const place = workspaceOfOrganization(cfg, deps, organizationOfPdi(cfg));
-  if (!place) return noWorkspace(deps);
+  const where = pdiPlace(cfg, deps, got.json);
+  if ('refused' in where) return where.refused;
+  const { place, key } = where;
   if (typeof d === 'string') return { status: 400, body: { detail: d } };
   if (digestEmpty(d)) return ok({ delivered: 'empty' });
-  if (deps.seen?.has(d.id)) return ok({ delivered: 'duplicate' });
+  if (deps.seen?.has(key(d.id))) return ok({ delivered: 'duplicate' });
   let user: string | null;
   if ('approver' in d.to) user = await approverUser(cfg, deps, place);
   else if (!cfg.suite || !deps.slackUserOf) return { status: 404 };
@@ -872,7 +893,7 @@ async function digest(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   if (!user) return ok({ delivered: 'not_in_slack' });
   const sent = await directMessage(cfg, deps, place, user, digestText(d, inForce(cfg, deps, place.organization).quiet_hours.time_zone), `digest ${d.day}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
-  deps.seen?.add(d.id);
+  deps.seen?.add(key(d.id));
   deps.log(`digest ${d.day}: ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);
   return ok({ delivered: sent.at ? 'scheduled' : 'now', ...(sent.at && { at: sent.at.toISOString() }) });
 }
@@ -883,15 +904,16 @@ async function escalated(req: Request, cfg: Config, deps: Deps): Promise<Respons
   const got = pdiBody(req, cfg, deps);
   if ('refused' in got) return got.refused;
   const e = parseEscalated(got.json);
-  const place = workspaceOfOrganization(cfg, deps, organizationOfPdi(cfg));
-  if (!place) return noWorkspace(deps);
+  const where = pdiPlace(cfg, deps, got.json);
+  if ('refused' in where) return where.refused;
+  const { place, key } = where;
   if (typeof e === 'string') return { status: 400, body: { detail: e } };
-  if (deps.seen?.has(e.id)) return ok({ delivered: 'duplicate' });
+  if (deps.seen?.has(key(e.id))) return ok({ delivered: 'duplicate' });
   const user = await deps.slackUserOf(e.to, place);
   if (!user) return ok({ delivered: 'not_in_slack' });
   const sent = await directMessage(cfg, deps, place, user, escalatedText(e), `escalated ${e.item}`);
   if (!sent.ok) return { status: 502, body: { detail: sent.detail } };
-  deps.seen?.add(e.id);
+  deps.seen?.add(key(e.id));
   deps.log(`escalated ${e.item}: ${sent.at ? `scheduled for ${sent.at.toISOString()}` : 'sent'}`);
   return ok({ delivered: sent.at ? 'scheduled' : 'now', ...(sent.at && { at: sent.at.toISOString() }) });
 }
