@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.19] - 2026-12-23
+
+### Added
+
+- **slack:** serve each Slack workspace with its own bot token (#36)
+
 ## [0.1.18] - 2026-12-23
 
 ### Added
