@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.23] - 2026-12-23
+
+### Added
+
+- **oauth:** send the admin back to the console after Slack (#40)
+
 ## [0.1.22] - 2026-12-23
 
 ### Added
