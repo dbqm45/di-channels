@@ -11,7 +11,7 @@ import { diSignature } from './definition.ts';
 export const SUMMARY_PATH = '/api/suite/connections';
 export const MIN_SECRET_LENGTH = 32;
 const TOLERANCE_SECONDS = 300;
-const ORG = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const ORG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Slack's answers that mean the token no longer works: the app was removed, the token revoked or never valid. */
 const EXPIRED = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive']);
 
