@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.21] - 2026-12-23
+
+### Added
+
+- **pdi:** deliver DI Decision messages to the named organization (#38)
+
 ## [0.1.20] - 2026-12-23
 
 ### Added
