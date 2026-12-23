@@ -169,9 +169,13 @@ Podłączanie z Admin Console (kontrakt suity 0.43.0, `channels-settings`): kons
 `POST /api/suite/slack-install?organization=<alias>` z `{ "by": osoba }` i dostaje `install_url` (autoryzacja w
 Slacku z jednorazowym `state`, podpisanym `DI_CHANNELS_TOKEN_KEY`, ważnym 10 minut, związanym z organizacją i osobą)
 oraz `expires_at`. Slack wraca na `GET /slack/oauth/callback`: DI Channels sprawdza `state`, wymienia kod
-(`oauth.v2.access`), zapisuje przestrzeń dla tej organizacji i pokazuje prostą stronę z wynikiem (bez skryptu, bez
-adresu odsyłającego). Odmawia przestrzeni innej organizacji (także przestrzeni `SLACK_TEAM_ID` dla organizacji innej
-niż domyślna) i drugiej przestrzeni tej samej organizacji; ponowna instalacja tej samej przestrzeni odnawia token.
+(`oauth.v2.access`), zapisuje przestrzeń dla tej organizacji i odsyła przeglądarkę (303) na stronę *Channels* konsoli:
+`<pochodzenie SUITE_ISSUER>/admin/o/<organizacja>/channels?slack=<kod>`, kod z `CONSOLE_RESULTS` (`connected`,
+`cancelled`, `failed`, `other_organization`, `taken`); konsola pokazuje do niego własny tekst. Adres konsoli pochodzi
+z konfiguracji, nigdy z żądania. Bez połączenia z suitą, a także przy złym lub zużytym `state`, DI Channels pokazuje
+prostą stronę z wynikiem (bez skryptu, bez adresu odsyłającego). Odmawia przestrzeni innej organizacji (także
+przestrzeni `SLACK_TEAM_ID` dla organizacji innej niż domyślna) i drugiej przestrzeni tej samej organizacji; ponowna
+instalacja tej samej przestrzeni odnawia token.
 Odmawia też instalacji na całą organizację Enterprise Grid i tokenu z rotacją. `DELETE` tej samej ścieżki odłącza
 przestrzeń podłączoną z konsoli (`auth.revoke`, usunięcie; 204), a przestrzeni ze zmiennych nie rusza (409). Bez
 `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `DI_CHANNELS_PUBLIC_URL`, `DI_CHANNELS_TOKEN_KEY` i `DI_CHANNELS_STATE_DIR`
