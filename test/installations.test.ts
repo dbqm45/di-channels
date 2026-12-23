@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { handle, SETTINGS_PATH, type Config, type Deps, type Request } from '../src/app.ts';
+import { configFrom } from '../src/config.ts';
+import { diSignature } from '../src/definition.ts';
+import { INSTALLATIONS_FILE, fileInstallations, openToken, sealToken, tokenKeyFrom } from '../src/installations.ts';
+import { servedOrganizations, workspaceOfOrganization, workspaceOfTeam } from '../src/organizations.ts';
+import { REPORT_PROBLEM_CALLBACK } from '../src/report.ts';
+import { slackSignature } from '../src/slack.ts';
+import { slackUsers, suitePeople, type SuiteLink } from '../src/suite.ts';
+import { pdiSignature } from '../src/waiting.ts';
+
+// Step 2 of docs/plan-wielodostepnosc.md: Slack workspaces connected to organizations, each with its own sealed bot
+// token; every Slack request and every Slack API call uses the workspace's own token, never another's.
+
+const KEY = Buffer.alloc(32, 7);
+const OTHER_KEY = Buffer.alloc(32, 9);
+const NOW = new Date('2026-12-23T12:00:00Z');
+const TS = String(NOW.getTime() / 1000);
+const SLACK = 'slack-signing-test';
+const PDI = 'pdi-channels-test';
+const ADMIN = 'console-admin-secret-0123456789abcdef';
+const OLA = { name: 'Ola Nowak', id: '4f1c2a7e-0b1d-4c8e-9a51-2d3e4f5a6b7c' };
+
+const dirs: string[] = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const tempDir = () => {
+  const d = mkdtempSync(join(tmpdir(), 'di-channels-installations-'));
+  dirs.push(d);
+  return d;
+};
+const globex = { team: 'T0GLOBEX', organization: 'globex', token: 'xoxb-globex-secret', connected_at: '2026-12-23T11:00:00Z', connected_by: OLA };
+
+describe('sealed bot tokens and the installation store', () => {
+  it('IN-01: a sealed token opens only with its key, workspace and organization', () => {
+    const sealed = sealToken(KEY, 'T0GLOBEX', 'globex', 'xoxb-globex-secret');
+    assert.equal(openToken(KEY, 'T0GLOBEX', 'globex', sealed), 'xoxb-globex-secret');
+    assert.equal(openToken(OTHER_KEY, 'T0GLOBEX', 'globex', sealed), null, 'another key');
+    assert.equal(openToken(KEY, 'T0ACME', 'globex', sealed), null, 'copied to another workspace');
+    assert.equal(openToken(KEY, 'T0GLOBEX', 'acme', sealed), null, 'copied to another organization');
+    assert.equal(openToken(KEY, 'T0GLOBEX', 'globex', `${sealed.slice(0, -2)}AA`), null, 'damaged');
+    assert.notEqual(sealToken(KEY, 'T0GLOBEX', 'globex', 'xoxb-globex-secret'), sealed, 'a new nonce each time');
+  });
+
+  it('IN-02: the store keeps one workspace per organization, the token only sealed, the file for the owner only', () => {
+    const dir = tempDir();
+    const logs: string[] = [];
+    const store = fileInstallations(dir, KEY, (m) => void logs.push(m));
+    store.put(globex);
+    assert.deepEqual(store.find('T0GLOBEX'), globex);
+    assert.deepEqual(store.ofOrganization('globex'), globex);
+    assert.equal(store.find('T0ACME'), undefined);
+    assert.deepEqual(store.organizations(), ['globex']);
+    const text = readFileSync(join(dir, INSTALLATIONS_FILE), 'utf8');
+    assert.ok(!text.includes('xoxb-globex-secret'), 'never the token in the file');
+    assert.equal(statSync(join(dir, INSTALLATIONS_FILE)).mode & 0o777, 0o600);
+    assert.throws(() => store.put({ ...globex, organization: 'acme' }), /another organization/);
+    assert.throws(() => store.put({ ...globex, team: 'T0SECOND' }), /already has another workspace/);
+    store.put({ ...globex, token: 'xoxb-globex-new' });
+    assert.equal(store.find('T0GLOBEX')?.token, 'xoxb-globex-new', 'a reinstall replaces the token');
+    assert.equal(store.remove('T0GLOBEX'), true);
+    assert.equal(store.remove('T0GLOBEX'), false);
+    assert.deepEqual(store.organizations(), []);
+    assert.ok(!logs.some((l) => l.includes('xoxb')), 'never a token in the log');
+  });
+
+  it('IN-03: without the key or with another one, a workspace is known but never usable, and nothing is added', () => {
+    const dir = tempDir();
+    fileInstallations(dir, KEY, () => {}).put(globex);
+    const logs: string[] = [];
+    const noKey = fileInstallations(dir, undefined, (m) => void logs.push(m));
+    assert.equal(noKey.has('T0GLOBEX'), true);
+    assert.equal(noKey.find('T0GLOBEX'), undefined);
+    assert.match(logs.join('\n'), /DI_CHANNELS_TOKEN_KEY is not set/);
+    assert.throws(() => noKey.put(globex), /without DI_CHANNELS_TOKEN_KEY/);
+    assert.equal(fileInstallations(dir, OTHER_KEY, () => {}).find('T0GLOBEX'), undefined);
+  });
+
+  it('IN-04: broken entries are left out and logged; a broken file counts as none', () => {
+    const dir = tempDir();
+    const good = { team: 'T0GLOBEX', organization: 'globex', token: sealToken(KEY, 'T0GLOBEX', 'globex', 'xoxb-g'), connected_at: '2026-12-23T11:00:00Z' };
+    writeFileSync(join(dir, INSTALLATIONS_FILE), JSON.stringify({ installations: [good, { ...good, team: 'bad' }, { ...good, organization: '../x' }, { ...good }] }));
+    const logs: string[] = [];
+    const store = fileInstallations(dir, KEY, (m) => void logs.push(m));
+    assert.equal(store.find('T0GLOBEX')?.token, 'xoxb-g');
+    assert.match(logs.join('\n'), /3 broken entries/);
+    writeFileSync(join(dir, INSTALLATIONS_FILE), '{');
+    assert.deepEqual(store.organizations(), []);
+  });
+
+  it('IN-05: DI_CHANNELS_TOKEN_KEY is 32 bytes in base64', () => {
+    const env = { SLACK_SIGNING_SECRET: 's', SLACK_BOT_TOKEN: 'xoxb-1', DI_DEFINITION_URL: 'https://definition.example.com', CI_CHANNELS_SIGNING_SECRET: 'c' };
+    assert.deepEqual(configFrom({ ...env, DI_CHANNELS_TOKEN_KEY: KEY.toString('base64') }).tokenKey, KEY);
+    assert.equal(configFrom(env).tokenKey, undefined);
+    for (const bad of ['short', Buffer.alloc(16).toString('base64'), `${KEY.toString('base64')}x`]) assert.throws(() => tokenKeyFrom(bad), /32 bytes/);
+  });
+});
+
+// ------------------------------------------------------------------ two organizations, two workspaces
+const LINK: SuiteLink = { issuer: 'https://id.example.com/realms/suite', clientId: 'di-channels', clientSecret: 's', identityUrl: 'https://identity.example.com' };
+const cfg: Config = {
+  organization: 'acme',
+  slackSigningSecret: SLACK,
+  slackBotToken: 'xoxb-acme-env',
+  slackTeam: 'T0ACME',
+  definition: { url: 'https://definition.example.com', secret: 'di' },
+  workspaces: { C0ACME: 'mobile' },
+  pdi: { url: 'https://pdi.example.com', secret: 'p' },
+  waiting: { secret: PDI },
+  suite: LINK,
+  suiteAdmin: { secret: ADMIN, organization: 'acme' },
+  tokenKey: KEY,
+};
+
+function world(c: Config = cfg) {
+  const dir = tempDir();
+  const installations = fileInstallations(dir, KEY, () => {});
+  installations.put(globex);
+  const calls: { url: string; token?: string; body: string }[] = [];
+  const logs: string[] = [];
+  const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
+    const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+    calls.push({ url: String(url), ...(auth?.startsWith('Bearer xoxb') && { token: auth.slice(7) }), body: String(init?.body ?? '') });
+    if (String(url).startsWith('https://slack.com/api/')) return Response.json({ ok: true, channel: { id: 'D0DM' }, team: 'Workspace' });
+    return Response.json({});
+  }) as typeof fetch;
+  const deps: Deps = { fetch: fakeFetch, now: () => NOW, defer: () => {}, log: (m) => void logs.push(m), seen: new Set(), installations };
+  return { deps, calls, logs, installations, slackTokens: () => calls.filter((x) => x.url.startsWith('https://slack.com/api/')).map((x) => x.token) };
+}
+
+const shortcut = (team: string): Request => {
+  const body = new URLSearchParams({ payload: JSON.stringify({ type: 'message_action', callback_id: REPORT_PROBLEM_CALLBACK, trigger_id: 'trig', team: { id: team, domain: 'ws' }, channel: { id: 'C0X' }, message: { ts: '1700000000.000100', text: 'x' }, user: { id: 'U1' } }) }).toString();
+  return { method: 'POST', path: '/slack/interactions', headers: { 'x-slack-request-timestamp': TS, 'x-slack-signature': slackSignature(SLACK, TS, body) }, body };
+};
+
+describe('workspaces of organizations', () => {
+  it("WS-01: each workspace's requests use its own token; a workspace the app does not know is ignored", async () => {
+    const w = world();
+    await handle(shortcut('T0GLOBEX'), cfg, w.deps);
+    await handle(shortcut('T0ACME'), cfg, w.deps);
+    assert.deepEqual(w.slackTokens(), ['xoxb-globex-secret', 'xoxb-acme-env']);
+    const before = w.calls.length;
+    assert.equal((await handle(shortcut('T0STRANGER'), cfg, w.deps)).status, 200);
+    assert.equal(w.calls.length, before, 'no Slack call for a stranger');
+    assert.match(w.logs.join('\n'), /ignored a Slack request from a workspace without an installation/);
+    assert.ok(!w.logs.some((l) => l.includes('xoxb')), 'never a token in the log');
+  });
+
+  it("WS-02: a connected workspace whose token does not open is no workspace, never the environment's", async () => {
+    const dir = tempDir();
+    fileInstallations(dir, KEY, () => {}).put({ ...globex, team: 'T0ACME', organization: 'acme' });
+    const w = world();
+    w.deps.installations = fileInstallations(dir, OTHER_KEY, () => {});
+    assert.equal(workspaceOfTeam(cfg, w.deps, 'T0ACME'), undefined, 'SLACK_TEAM_ID matches, but the stored workspace wins');
+    assert.equal((await handle(shortcut('T0ACME'), cfg, w.deps)).status, 200);
+    assert.deepEqual(w.slackTokens(), [], "never SLACK_BOT_TOKEN for a workspace connected through the console");
+  });
+
+  it('WS-03: without SLACK_TEAM_ID the environment answers any workspace only while none is connected', () => {
+    const { slackTeam: _, ...noTeam } = cfg;
+    assert.equal(workspaceOfTeam(noTeam, {}, 'T0ANY')?.token, 'xoxb-acme-env');
+    const w = world();
+    assert.equal(workspaceOfTeam(noTeam, w.deps, 'T0ANY'), undefined);
+    assert.equal(workspaceOfTeam(noTeam, w.deps, 'T0GLOBEX')?.organization, 'globex');
+    assert.equal(workspaceOfTeam(cfg, w.deps, 'T0ACME')?.organization, 'acme');
+  });
+
+  it("WS-04: the organizations served are the default one and those with a workspace; each gets its own workspace's state", async () => {
+    const w = world();
+    assert.deepEqual(servedOrganizations(cfg, w.deps), ['acme', 'globex']);
+    assert.equal(workspaceOfOrganization(cfg, w.deps, 'globex')?.token, 'xoxb-globex-secret');
+    assert.equal(workspaceOfOrganization(cfg, w.deps, 'acme')?.token, 'xoxb-acme-env');
+    assert.equal(workspaceOfOrganization(cfg, w.deps, 'initech'), undefined);
+    const get = (org: string) => {
+      const query = `organization=${org}`;
+      return handle({ method: 'GET', path: SETTINGS_PATH, query, headers: { 'x-di-timestamp': TS, 'x-di-signature': diSignature(ADMIN, TS, `GET.${SETTINGS_PATH}?${query}.`) }, body: '' }, cfg, w.deps);
+    };
+    const r = await get('globex');
+    assert.equal(r.status, 200);
+    assert.equal((r.body as { organization: string }).organization, 'globex');
+    assert.deepEqual(w.slackTokens(), ['xoxb-globex-secret'], "auth.test with globex's token");
+    assert.equal((await get('initech')).status, 404);
+  });
+
+  it("WS-05: DI Decision's messages go through the default organization's workspace; without a usable one they are refused", async () => {
+    const body = JSON.stringify({ id: 'waiting-evt-1', type: 'gate.waiting', source: 'pdi', item: 'evt-1', kind: 'gate', summary: 'Plan ready', received_at: '2026-12-23T11:00:00Z', due: '2026-12-30', business_days: 5, where: 'sdlc open' });
+    const msg = { method: 'POST', path: '/pdi/waiting', headers: { 'x-pdi-timestamp': TS, 'x-pdi-signature': pdiSignature(PDI, TS, body) }, body };
+    const w = world({ ...cfg, waiting: { secret: PDI, approver: 'U0APPROVER' } });
+    const sent = await handle(msg, { ...cfg, waiting: { secret: PDI, approver: 'U0APPROVER' } }, w.deps);
+    assert.equal(sent.status, 200);
+    assert.ok(w.slackTokens().every((t) => t === 'xoxb-acme-env'));
+
+    // The default organization connected its own workspace, but its token does not open: refused, never the environment's.
+    const dir = tempDir();
+    fileInstallations(dir, KEY, () => {}).put({ ...globex, team: 'T0ACME2', organization: 'acme' });
+    const locked = world();
+    locked.deps.installations = fileInstallations(dir, OTHER_KEY, () => {});
+    const refused = await handle(msg, { ...cfg, waiting: { secret: PDI, approver: 'U0APPROVER' } }, { ...locked.deps, seen: new Set() });
+    assert.equal(refused.status, 503);
+    assert.deepEqual(locked.slackTokens(), []);
+  });
+});
+
+describe('suite people per workspace', () => {
+  const people = (organizations: string[]) => {
+    const tokens: string[] = [];
+    const logs: string[] = [];
+    const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(String(url));
+      const auth = (init?.headers as Record<string, string> | undefined)?.authorization ?? '';
+      if (u.hostname === 'slack.com') {
+        tokens.push(auth.slice(7));
+        return u.pathname === '/api/users.lookupByEmail' ? Response.json({ ok: true, user: { id: 'U0OLA' } }) : Response.json({ ok: true, user: { profile: { email: 'ola@acme.com' } } });
+      }
+      if (u.pathname.endsWith('/token')) return Response.json({ access_token: 'service', expires_in: 300 });
+      if (u.pathname === '/api/people') return Response.json({ sub: OLA.id, name: OLA.name, organizations });
+      if (u.pathname.startsWith('/api/people/')) return Response.json({ sub: OLA.id, name: OLA.name, email: 'ola@acme.com', organizations });
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+    const opts = { fetch: fakeFetch, now: () => NOW, log: (m: string) => void logs.push(m) };
+    return { find: suitePeople(LINK, opts), slackOf: slackUsers(LINK, opts), tokens, logs };
+  };
+
+  it("SP-01: a person di-identity does not see in the workspace's organization is no suite person there", async () => {
+    const p = people(['acme']);
+    const acme = { token: 'xoxb-acme', organization: 'acme', team: 'T0ACME' };
+    const glx = { token: 'xoxb-globex', organization: 'globex', team: 'T0GLOBEX' };
+    assert.deepEqual(await p.find('U1', acme), { sub: OLA.id, name: OLA.name });
+    assert.equal(await p.find('U1', glx), null, 'the same Slack id in another workspace is another lookup');
+    assert.equal(await p.slackOf(OLA.id, acme), 'U0OLA');
+    assert.equal(await p.slackOf(OLA.id, glx), null);
+    assert.deepEqual(p.tokens, ['xoxb-acme', 'xoxb-globex', 'xoxb-acme'], "each workspace's own token; no lookup in Slack for a person outside it");
+    assert.match(p.logs.join('\n'), /not in this Slack workspace's organization/);
+  });
+});

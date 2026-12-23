@@ -87,6 +87,14 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
    - Osoba ze Slacka jest osobą suity tylko wtedy, gdy DI Identity widzi ją w organizacji tej przestrzeni.
    - Testy: dwie przestrzenie, dwie organizacje, fałszywe API Slacka; token jednej przestrzeni nigdy nie idzie do
      drugiej.
+   - Zrobione 2026-12-23:
+     - `src/installations.ts`: magazyn i szyfrowanie (format `v1.<iv>.<szyfrogram>.<znacznik>`), jedna przestrzeń na
+       organizację; wpis, którego nie da się otworzyć, jest w logu bez tokenu i nie liczy się jako przestrzeń;
+     - `src/organizations.ts`: `workspaceOfTeam()` i `workspaceOfOrganization()`; bez `SLACK_TEAM_ID` token ze
+       zmiennych odpowiada każdej przestrzeni tylko dopóki żadna nie jest podłączona;
+     - wiadomości od DI Decision bez użytecznej przestrzeni dostają 503 (DI Decision ponawia);
+     - stan połączenia per token (skrót SHA-256, nigdy token);
+     - testy IN-01–IN-05, WS-01–WS-05, SP-01.
 3. **Instalacja z konsoli suity (OAuth).**
    - `POST /api/suite/slack-install?organization=<alias>` podpisane jak pozostałe trasy konsoli (`SUITE_ADMIN_SECRET`),
      w treści `by` (osoba). Odpowiedź: adres instalacji w Slacku z jednorazowym `state` (HMAC, 10 minut, związany

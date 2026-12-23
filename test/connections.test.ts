@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { handle, type Config, type Deps } from '../src/app.ts';
 import { configFrom } from '../src/config.ts';
-import { connectionsSummary, trackSlack, type SlackHealth } from '../src/connections.ts';
+import { connectionsSummary, tokenKey, trackSlack, type SlackHealth, type SlackHealths } from '../src/connections.ts';
 import { diSignature } from '../src/definition.ts';
 
 // Connections step 1b of the suite's admin console (contract 0.29.0, connections-summary): DI Channels reports the
@@ -16,7 +16,7 @@ const cfg: Config = {
   slackSigningSecret: 'slack', slackBotToken: 'xoxb-test', definition: { url: 'https://definition.example.com', secret: 'di' },
   workspaces: { C0MOBILE: 'mobile', C0WEB: 'web' }, suiteConnections: { secret: SECRET, organization: 'acme' },
 };
-const deps = (health: SlackHealth = {}): Deps => ({ fetch: (async () => new Response('{}')) as typeof fetch, now: () => NOW, defer: () => {}, log: () => {}, slackHealth: health });
+const deps = (health: SlackHealth = {}): Deps => ({ fetch: (async () => new Response('{}')) as typeof fetch, now: () => NOW, defer: () => {}, log: () => {}, slackHealth: new Map([[tokenKey('xoxb-test'), health]]) });
 const ask = (query: string, c: Config = cfg, health?: SlackHealth, sign = SECRET, ts = TS) =>
   handle({ method: 'GET', path: '/api/suite/connections', query, headers: { 'x-di-timestamp': ts, 'x-di-signature': diSignature(sign, ts, `/api/suite/connections?${query}`) }, body: '' }, c, deps(health));
 
@@ -43,17 +43,19 @@ describe('connection state for the admin console', () => {
   });
 
   it('CN-03: a revoked token is expired, another failure an error, both with a fixed phrase; a later success clears it', async () => {
-    const health: SlackHealth = {};
+    const healths: SlackHealths = new Map();
     let answer: unknown = { ok: false, error: 'token_revoked' };
-    const tracked = trackSlack((async () => new Response(JSON.stringify(answer))) as typeof fetch, health, () => NOW);
-    await tracked('https://slack.com/api/chat.postMessage', { method: 'POST' });
+    const tracked = trackSlack((async () => new Response(JSON.stringify(answer))) as typeof fetch, healths, () => NOW);
+    const auth = { authorization: 'Bearer xoxb-test' };
+    await tracked('https://slack.com/api/chat.postMessage', { method: 'POST', headers: auth });
+    const health = healths.get(tokenKey('xoxb-test'))!;
     const expired = connectionsSummary({ organization: 'acme', served: true, health, channels: 0, now: NOW });
     assert.deepEqual(expired.connections, [{ tool: 'slack', state: 'expired', error: 'Slack no longer accepts the bot token: reinstall the app or set a new SLACK_BOT_TOKEN.' }]);
     answer = { ok: false, error: 'channel_not_found' };
-    await tracked('https://slack.com/api/chat.postMessage', { method: 'POST' });
+    await tracked('https://slack.com/api/chat.postMessage', { method: 'POST', headers: auth });
     assert.equal(health.failure?.kind, 'error');
     answer = { ok: true };
-    await tracked('https://slack.com/api/users.info', { method: 'POST' });
+    await tracked('https://slack.com/api/users.info', { method: 'POST', headers: auth });
     assert.deepEqual([health.failure, health.okAt], [undefined, NOW]);
     await tracked('https://definition.example.com/api/x');
     assert.equal(health.okAt, NOW, 'other hosts are not counted');
