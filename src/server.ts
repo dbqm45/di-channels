@@ -69,8 +69,10 @@ const server = createServer((req, res) => {
       return { status: 500 } as Response;
     });
     log(`${req.method} ${(req.url ?? '/').split('?')[0]} → ${out.status} (${Date.now() - started} ms)`);
-    res.writeHead(out.status, { ...out.headers, ...(out.body !== undefined && { 'content-type': 'application/json' }) });
-    res.end(out.body === undefined ? '' : JSON.stringify(out.body));
+    // A page (the Slack install's result) comes as text with its own content type; anything else is JSON.
+    const page = typeof out.body === 'string' && !!out.headers?.['content-type'];
+    res.writeHead(out.status, { ...out.headers, ...(out.body !== undefined && !page && { 'content-type': 'application/json' }) });
+    res.end(out.body === undefined ? '' : page ? (out.body as string) : JSON.stringify(out.body));
   });
 });
 const port = Number(process.env.PORT ?? 3100);

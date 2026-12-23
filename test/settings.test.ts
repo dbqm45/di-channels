@@ -137,7 +137,7 @@ describe('the settings route', () => {
       settings: DEFAULTS,
       managed: [],
       editable: true,
-      slack: { state: 'connected', team: 'Acme', missing_scopes: ['users:read.email', 'channels:history'] },
+      slack: { state: 'connected', team: 'Acme', missing_scopes: ['users:read.email', 'channels:history'], source: 'env' },
       history: [],
     });
     assert.deepEqual(violations({ $ref: '#/$defs/state' }, res.body), []);
@@ -208,12 +208,12 @@ describe('the settings route', () => {
 
   it('CS-07: Slack refusing the token is expired; Slack not answering is unknown', async () => {
     const expired = await handle(consoleReq('GET'), base, world(undefined, { auth: { ok: false, error: 'token_revoked' } }).deps);
-    assert.deepEqual((expired.body as any).slack, { state: 'expired', missing_scopes: [] });
+    assert.deepEqual((expired.body as any).slack, { state: 'expired', missing_scopes: [], source: 'env' });
     const w = world();
     w.deps.fetch = (async () => {
       throw new Error('offline');
     }) as typeof fetch;
-    assert.deepEqual(((await handle(consoleReq('GET'), base, w.deps)).body as any).slack, { state: 'unknown', missing_scopes: [] });
+    assert.deepEqual(((await handle(consoleReq('GET'), base, w.deps)).body as any).slack, { state: 'unknown', missing_scopes: [], source: 'env' });
   });
 
   it('CS-08: a broken file counts as no file and is logged; the next change replaces it', async () => {

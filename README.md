@@ -122,6 +122,8 @@ npm start
 | `SLACK_SIGNING_SECRET` | Basic Information → Signing Secret aplikacji Slack |
 | `SLACK_BOT_TOKEN` | OAuth & Permissions → Bot User OAuth Token (`xoxb-…`) przestrzeni organizacji domyślnej; uprawnienia: `commands`, a dla „czeka na Ciebie” `chat:write` i `im:write` |
 | `SLACK_TEAM_ID` | przestrzeń Slacka (`T…`) tokenu `SLACK_BOT_TOKEN`; bez niej token odpowiada każdej przestrzeni, ale tylko dopóki żadna nie jest podłączona do organizacji (niżej) |
+| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | podłączanie przestrzeni z Admin Console (OAuth): Basic Information → App Credentials; razem z `DI_CHANNELS_PUBLIC_URL` i `DI_CHANNELS_TOKEN_KEY` |
+| `DI_CHANNELS_PUBLIC_URL` | publiczny adres https DI Channels (ten sam co `PUBLIC_URL` w manifeście); Slack wraca na `<adres>/slack/oauth/callback` |
 | `DI_CHANNELS_TOKEN_KEY` | klucz szyfrujący tokeny botów przestrzeni podłączonych do organizacji: 32 losowe bajty w base64 (`openssl rand -base64 32`); bez niego takie przestrzenie są znane, ale nieużywane |
 | `DI_DEFINITION_URL` | adres DI Definition (https; http tylko dla localhost) |
 | `CI_CHANNELS_SIGNING_SECRET` | ten sam sekret co w DI Definition |
@@ -150,7 +152,22 @@ Jedna przestrzeń Slacka należy do jednej organizacji suity (plan `docs/plan-wi
 podłączone do organizacji są w `installations.json` w `DI_CHANNELS_STATE_DIR` (plik tylko dla właściciela): `team_id`,
 organizacja, kto i kiedy podłączył oraz token bota zaszyfrowany AES-256-GCM kluczem `DI_CHANNELS_TOKEN_KEY`, z
 przestrzenią i organizacją jako danymi powiązanymi (token przeniesiony do innej przestrzeni się nie otworzy). Tokenu
-nie ma w logu ani w żadnej odpowiedzi. Podłączanie z Admin Console przychodzi w kroku 3 planu.
+nie ma w logu ani w żadnej odpowiedzi.
+
+Podłączanie z Admin Console (kontrakt suity 0.43.0, `channels-settings`): konsola wysyła podpisane jak ustawienia
+`POST /api/suite/slack-install?organization=<alias>` z `{ "by": osoba }` i dostaje `install_url` (autoryzacja w
+Slacku z jednorazowym `state`, podpisanym `DI_CHANNELS_TOKEN_KEY`, ważnym 10 minut, związanym z organizacją i osobą)
+oraz `expires_at`. Slack wraca na `GET /slack/oauth/callback`: DI Channels sprawdza `state`, wymienia kod
+(`oauth.v2.access`), zapisuje przestrzeń dla tej organizacji i pokazuje prostą stronę z wynikiem (bez skryptu, bez
+adresu odsyłającego). Odmawia przestrzeni innej organizacji (także przestrzeni `SLACK_TEAM_ID` dla organizacji innej
+niż domyślna) i drugiej przestrzeni tej samej organizacji; ponowna instalacja tej samej przestrzeni odnawia token.
+Odmawia też instalacji na całą organizację Enterprise Grid i tokenu z rotacją. `DELETE` tej samej ścieżki odłącza
+przestrzeń podłączoną z konsoli (`auth.revoke`, usunięcie; 204), a przestrzeni ze zmiennych nie rusza (409). Bez
+`SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `DI_CHANNELS_PUBLIC_URL`, `DI_CHANNELS_TOKEN_KEY` i `DI_CHANNELS_STATE_DIR`
+POST odpowiada 409 z powodem, a strony powrotu nie ma. W odpowiedzi ustawień `slack.source` mówi, skąd przestrzeń
+(`env` / `console`), a przy `console` także kto i kiedy ją podłączył. W aplikacji Slacka właściciel włącza
+„public distribution” (Manage Distribution) i dodaje adres powrotu (OAuth & Permissions → Redirect URLs, jak w
+manifeście).
 
 - Każde żądanie od Slacka, po sprawdzeniu podpisu, wybiera przestrzeń po `team_id`; każde wywołanie API Slacka idzie
   tokenem tej przestrzeni, a organizacja (ustawienia, model, osoby) to organizacja tej przestrzeni. Przestrzeń, której
