@@ -41,6 +41,8 @@ export interface InstallationStore {
   ofOrganization(organization: string): Installation | undefined;
   /** The organizations with an installation, whether or not its token opens. */
   organizations(): string[];
+  /** What the console may show of an organization's installation, without opening its token. */
+  infoOf(organization: string): Omit<Installation, 'token'> | undefined;
   /** Whether a workspace has an installation, whether or not its token opens. */
   has(team: string): boolean;
   /**
@@ -144,6 +146,12 @@ export function fileInstallations(dir: string, key: Buffer | undefined, log: (ms
     find: (team) => opened(read().find((s) => s.team === team)),
     ofOrganization: (organization) => opened(read().find((s) => s.organization === organization)),
     organizations: () => [...new Set(read().map((s) => s.organization))],
+    infoOf: (organization) => {
+      const s = read().find((x) => x.organization === organization);
+      if (!s) return undefined;
+      const { token: _, ...info } = s;
+      return info;
+    },
     has: (team) => read().some((s) => s.team === team),
     put: (i) => {
       if (!key) throw new Error('a workspace cannot be added without DI_CHANNELS_TOKEN_KEY');

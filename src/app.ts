@@ -9,10 +9,11 @@ import { sendDecision } from './report.ts';
 import { providerAsk, type Ask } from './model.ts';
 import { MODEL_PATH, isPerson, type SuiteModelConfig, type SuiteModels, type Unavailable } from './suite-model.ts';
 import { organizationOfPdi, serves, workspaceOfOrganization, workspaceOfTeam, type Workspace } from './organizations.ts';
-import type { InstallationStore } from './installations.ts';
+import type { InstallationStore, Person } from './installations.ts';
+import { OAUTH_CALLBACK_PATH, PAGE_HEADERS, exchangeCode, installUrl, makeState, readState, resultPage, revokeToken, type SlackOAuth } from './slack-oauth.ts';
 import { isGatewayModel } from './gateway.ts';
 import type { Marks } from './marks.ts';
-import { applied, checkUpdate, effective, noSettings, slackInstall, type EnvSettings, type SettingsStores } from './settings.ts';
+import { MANIFEST_SCOPES, applied, checkUpdate, effective, noSettings, slackInstall, stamp, type EnvSettings, type SettingsStores } from './settings.ts';
 import { SUMMARIZE_CALLBACK, rootAndNewest, summarize, summaryText, threadText, type ThreadMessage } from './thread.ts';
 import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK, parseReport, reportEvent, reportModal, reportOutcome, reportText, sendReport, type PdiLink, type ReportState } from './report.ts';
 import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, itemKeyIn, messageLink, parseCommand, questionModal, slackSignatureProblem, type ModalState } from './slack.ts';
@@ -32,6 +33,8 @@ export interface Config {
   slackTeam?: string;
   /** DI_CHANNELS_TOKEN_KEY: seals the bot tokens of the workspaces connected to organizations (installations.ts). */
   tokenKey?: Buffer;
+  /** SLACK_CLIENT_ID, SLACK_CLIENT_SECRET, DI_CHANNELS_PUBLIC_URL: connecting workspaces from the console. */
+  slackOAuth?: SlackOAuth;
   definition: DefinitionLink;
   /** Slack channel id → DI Definition workspace id; a channel not listed goes to the default workspace. */
   workspaces: Record<string, string>;
@@ -122,6 +125,8 @@ export async function handle(req: Request, cfg: Config, deps: Deps): Promise<Res
   if (req.method === 'GET' && req.path === '/health') return ok({ ok: true });
   if (req.method === 'GET' && req.path === SUMMARY_PATH) return connections(req, cfg, deps);
   if ((req.method === 'GET' || req.method === 'PUT') && req.path === SETTINGS_PATH) return channelsSettings(req, cfg, deps);
+  if ((req.method === 'POST' || req.method === 'DELETE') && req.path === INSTALL_PATH) return slackInstallRoute(req, cfg, deps);
+  if (req.method === 'GET' && req.path === OAUTH_CALLBACK_PATH) return oauthCallback(req, cfg, deps);
   if (req.path.startsWith(`${MODEL_PATH}/`)) return modelRoute(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/waiting') return waiting(req, cfg, deps);
   if (req.method === 'POST' && req.path === '/pdi/asked') return asked(req, cfg, deps);
@@ -222,9 +227,116 @@ async function channelsSettings(req: Request, cfg: Config, deps: Deps): Promise<
     managed,
     editable: store.editable,
     ...(store.reason && { reason: store.reason }),
-    slack: await slackInstall(deps.fetch, workspaceOfOrganization(cfg, deps, organization)?.token),
+    slack: { ...(await slackInstall(deps.fetch, workspaceOfOrganization(cfg, deps, organization)?.token)), ...slackSource(cfg, deps, organization) },
     history: stored.history,
   });
+}
+
+/** Where the organization's workspace comes from (contract 0.43.0 `state.slack.source`), and who connected it. */
+function slackSource(cfg: Config, deps: Deps, organization: string): { source?: 'env' | 'console'; connected_at?: string; connected_by?: Person } {
+  const info = deps.installations?.infoOf(organization);
+  if (info) return { source: 'console', connected_at: info.connected_at, ...(info.connected_by && { connected_by: info.connected_by }) };
+  return organization === cfg.organization ? { source: 'env' } : {};
+}
+
+export const INSTALL_PATH = '/api/suite/slack-install';
+const NO_STORE = { 'cache-control': 'no-store' };
+
+/** A suite person as the console sends them: a name and the suite id, nothing else. */
+function personOf(v: unknown): Person | null {
+  const p = v as Record<string, unknown> | null;
+  if (!p || typeof p !== 'object' || Object.keys(p).some((k) => k !== 'name' && k !== 'id')) return null;
+  if (typeof p.name !== 'string' || !p.name.trim() || p.name.length > 120 || typeof p.id !== 'string' || !p.id || p.id.length > 255) return null;
+  return { name: p.name.trim(), id: p.id };
+}
+
+/**
+ * The console connects (POST: an install URL) or disconnects (DELETE) an organization's Slack workspace (step 3 of
+ * docs/plan-wielodostepnosc.md, contract 0.43.0), signed like the settings with SUITE_ADMIN_SECRET. The console checks
+ * that the person is the organization's admin; POST may name an organization DI Channels does not serve yet.
+ */
+async function slackInstallRoute(req: Request, cfg: Config, deps: Deps): Promise<Response> {
+  const link = cfg.suiteAdmin;
+  if (!link) return { status: 404 };
+  const pathWithQuery = req.query ? `${req.path}?${req.query}` : req.path;
+  const problem = consoleSignatureProblem(link.secret, req.headers['x-di-timestamp'], `${req.method}.${pathWithQuery}.${req.body}`, req.headers['x-di-signature'], deps.now());
+  if (problem) {
+    deps.log(`refused a console request: ${problem}`);
+    return { status: 401 };
+  }
+  const organization = organizationOf(req.query ?? '');
+  if (!organization) return { status: 400, body: { error: 'organization must be one suite organization alias' }, headers: NO_STORE };
+  const store = deps.installations;
+  if (req.method === 'DELETE') {
+    const held = store?.infoOf(organization);
+    if (!store || !held) {
+      if (organization === cfg.organization) return { status: 409, body: { error: "this organization's Slack workspace is set in DI Channels' environment (SLACK_BOT_TOKEN): its operator removes it there" }, headers: NO_STORE };
+      return { status: 404, body: { error: 'the organization has no Slack workspace connected' }, headers: NO_STORE };
+    }
+    const opened = store.ofOrganization(organization);
+    const revoked = opened ? await revokeToken(deps.fetch, opened.token) : false;
+    store.remove(held.team);
+    deps.log(`Slack workspace of ${organization} disconnected from the admin console${revoked ? '' : ' (Slack did not confirm revoking the token: remove the app in the workspace if it stays)'}`);
+    return { status: 204, headers: NO_STORE };
+  }
+  if (!cfg.slackOAuth || !cfg.tokenKey || !store) {
+    return { status: 409, body: { error: 'connecting Slack from the console is not set up in DI Channels (SLACK_CLIENT_ID, SLACK_CLIENT_SECRET, DI_CHANNELS_PUBLIC_URL, DI_CHANNELS_TOKEN_KEY, DI_CHANNELS_STATE_DIR)' }, headers: NO_STORE };
+  }
+  let by: Person | null = null;
+  try {
+    const body = JSON.parse(req.body) as Record<string, unknown>;
+    by = body && typeof body === 'object' && Object.keys(body).every((k) => k === 'by') ? personOf(body.by) : null;
+  } catch {
+    /* refused below */
+  }
+  if (!by) return { status: 400, body: { error: 'the body must be { "by": { "name", "id" } }: the suite person connecting Slack' }, headers: NO_STORE };
+  const { state, expiresAt } = makeState(cfg.tokenKey, organization, by, deps.now());
+  deps.log(`Slack install started from the admin console for ${organization}`);
+  return { status: 200, body: { organization, install_url: installUrl(cfg.slackOAuth, MANIFEST_SCOPES, state), expires_at: stamp(expiresAt) }, headers: NO_STORE };
+}
+
+const page = (status: number, title: string, text: string): Response => ({ status, body: resultPage(title, text), headers: PAGE_HEADERS });
+
+/**
+ * Slack sends the admin's browser back with a code (or an error) and the state. The state must be ours, fresh and
+ * unused; then the code becomes the workspace's bot token, kept for the state's organization (decision 2: a workspace
+ * of another organization is refused, and its token is left alone, since Slack may hand out the same bot token).
+ */
+async function oauthCallback(req: Request, cfg: Config, deps: Deps): Promise<Response> {
+  const oauth = cfg.slackOAuth;
+  const store = deps.installations;
+  if (!oauth || !cfg.tokenKey || !store) return { status: 404 };
+  const q = new URLSearchParams(req.query ?? '');
+  const st = readState(cfg.tokenKey, q.get('state') ?? '', deps.now());
+  const used = st ? `slack-oauth:${st.nonce}` : '';
+  if (!st || deps.seen?.has(used)) {
+    deps.log('refused a Slack install return: the state is not ours, has expired or was used');
+    return page(400, 'This link no longer works', 'It has expired or was already used. Start again from the suite’s admin console.');
+  }
+  deps.seen?.add(used);
+  if (q.get('error') || !q.get('code')) {
+    deps.log(`Slack install for ${st.organization} cancelled in Slack`);
+    return page(200, 'Slack was not connected', 'The installation was cancelled in Slack.');
+  }
+  const got = await exchangeCode(deps.fetch, oauth, q.get('code') ?? '');
+  if (!got.ok) {
+    deps.log(`Slack install for ${st.organization} failed: ${got.reason}`);
+    return page(502, 'Slack was not connected', `${got.reason[0]?.toUpperCase()}${got.reason.slice(1)}.`);
+  }
+  const own = store.infoOf(st.organization);
+  const elsewhere = store.has(got.team) ? own?.team !== got.team : got.team === cfg.slackTeam && st.organization !== cfg.organization;
+  if (elsewhere) {
+    deps.log(`Slack install for ${st.organization} refused: the workspace belongs to another organization`);
+    return page(409, 'Slack was not connected', 'This Slack workspace is already connected to another organization in the suite.');
+  }
+  if (own && own.team !== got.team) {
+    deps.log(`Slack install for ${st.organization} refused: the organization already has another workspace`);
+    return page(409, 'Slack was not connected', 'Your organization already has another Slack workspace connected. Disconnect it in the admin console first.');
+  }
+  store.put({ team: got.team, organization: st.organization, token: got.token, connected_at: stamp(deps.now()), connected_by: st.by });
+  const missing = MANIFEST_SCOPES.filter((s) => !got.scopes.includes(s));
+  deps.log(`Slack workspace connected to ${st.organization} from the admin console${missing.length ? ` (missing scopes: ${missing.join(', ')})` : ''}`);
+  return page(200, `Slack is connected to ${st.organization}`, `The workspace ${got.teamName} now uses DI Suite for your organization.`);
 }
 
 const MODEL_ROUTES: Record<string, string> = { models: 'GET', check: 'POST', status: 'GET' };

@@ -107,6 +107,13 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
      (dbqm45/di-contract, wersja minor).
    - Manifest: adres powrotu OAuth. **[właściciel]** w ustawieniach aplikacji w Slacku: „public distribution”
      i adres powrotu.
+   - Zrobione 2026-12-23 (kontrakt 0.43.0, dbqm45/di-contract#169):
+     - `src/slack-oauth.ts`: `state` (HMAC kluczem `DI_CHANNELS_TOKEN_KEY`, 10 minut, jednorazowy przez znaczniki
+       „już wysłane”), adres instalacji, wymiana kodu, `auth.revoke`, strona wyniku;
+     - powrót odmawia przestrzeni innej organizacji bez unieważniania jej tokenu (Slack może dać ten sam token),
+       drugiej przestrzeni organizacji, instalacji Enterprise Grid i tokenu z rotacją;
+     - `state.slack` w odpowiedzi ustawień ma `source`, `connected_at`, `connected_by`;
+     - testy OA-01–OA-06.
 4. **Konsola suity (dbqm45/di-identity).** Ekran Connections: przy DI Channels „Connect Slack” i „Disconnect”, tylko
    dla administratora organizacji. Osobny PR w di-identity.
 5. **Wiadomości od DI Decision z organizacją.**
