@@ -10,7 +10,7 @@ import { providerAsk, type Ask } from './model.ts';
 import { MODEL_PATH, isPerson, type SuiteModelConfig, type SuiteModels, type Unavailable } from './suite-model.ts';
 import { organizationOfPdi, serves, workspaceOfOrganization, workspaceOfTeam, type Workspace } from './organizations.ts';
 import type { InstallationStore, Person } from './installations.ts';
-import { OAUTH_CALLBACK_PATH, PAGE_HEADERS, exchangeCode, installUrl, makeState, readState, resultPage, revokeToken, type SlackOAuth } from './slack-oauth.ts';
+import { OAUTH_CALLBACK_PATH, PAGE_HEADERS, consoleChannelsPage, exchangeCode, installUrl, makeState, readState, resultPage, revokeToken, type ConsoleResult, type SlackOAuth } from './slack-oauth.ts';
 import { isGatewayModel } from './gateway.ts';
 import type { Marks } from './marks.ts';
 import { MANIFEST_SCOPES, applied, checkUpdate, effective, noSettings, slackInstall, stamp, type EnvSettings, type SettingsStores } from './settings.ts';
@@ -315,29 +315,35 @@ async function oauthCallback(req: Request, cfg: Config, deps: Deps): Promise<Res
     return page(400, 'This link no longer works', 'It has expired or was already used. Start again from the suite’s admin console.');
   }
   deps.seen?.add(used);
+  // With the suite link the admin goes back to where they started; the page below is only for a DI Channels without it.
+  const issuer = cfg.suite?.issuer;
+  const result = (code: ConsoleResult, status: number, title: string, text: string): Response =>
+    issuer
+      ? { status: 303, headers: { location: consoleChannelsPage(issuer, st.organization, code), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } }
+      : page(status, title, text);
   if (q.get('error') || !q.get('code')) {
     deps.log(`Slack install for ${st.organization} cancelled in Slack`);
-    return page(200, 'Slack was not connected', 'The installation was cancelled in Slack.');
+    return result('cancelled', 200, 'Slack was not connected', 'The installation was cancelled in Slack.');
   }
   const got = await exchangeCode(deps.fetch, oauth, q.get('code') ?? '');
   if (!got.ok) {
     deps.log(`Slack install for ${st.organization} failed: ${got.reason}`);
-    return page(502, 'Slack was not connected', `${got.reason[0]?.toUpperCase()}${got.reason.slice(1)}.`);
+    return result('failed', 502, 'Slack was not connected', `${got.reason[0]?.toUpperCase()}${got.reason.slice(1)}.`);
   }
   const own = store.infoOf(st.organization);
   const elsewhere = store.has(got.team) ? own?.team !== got.team : got.team === cfg.slackTeam && st.organization !== cfg.organization;
   if (elsewhere) {
     deps.log(`Slack install for ${st.organization} refused: the workspace belongs to another organization`);
-    return page(409, 'Slack was not connected', 'This Slack workspace is already connected to another organization in the suite.');
+    return result('other_organization', 409, 'Slack was not connected', 'This Slack workspace is already connected to another organization in the suite.');
   }
   if (own && own.team !== got.team) {
     deps.log(`Slack install for ${st.organization} refused: the organization already has another workspace`);
-    return page(409, 'Slack was not connected', 'Your organization already has another Slack workspace connected. Disconnect it in the admin console first.');
+    return result('taken', 409, 'Slack was not connected', 'Your organization already has another Slack workspace connected. Disconnect it in the admin console first.');
   }
   store.put({ team: got.team, organization: st.organization, token: got.token, connected_at: stamp(deps.now()), connected_by: st.by });
   const missing = MANIFEST_SCOPES.filter((s) => !got.scopes.includes(s));
   deps.log(`Slack workspace connected to ${st.organization} from the admin console${missing.length ? ` (missing scopes: ${missing.join(', ')})` : ''}`);
-  return page(200, `Slack is connected to ${st.organization}`, `The workspace ${got.teamName} now uses DI Suite for your organization.`);
+  return result('connected', 200, `Slack is connected to ${st.organization}`, `The workspace ${got.teamName} now uses DI Suite for your organization.`);
 }
 
 const MODEL_ROUTES: Record<string, string> = { models: 'GET', check: 'POST', status: 'GET' };

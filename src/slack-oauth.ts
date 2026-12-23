@@ -128,6 +128,19 @@ export function resultPage(title: string, text: string): string {
   return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)} — DI Channels</title></head>\n<body><main><h1>${escape(title)}</h1><p>${escape(text)}</p><p>You can close this tab and go back to the suite's admin console.</p></main></body></html>\n`;
 }
 
+/**
+ * With the suite link, the browser goes back to the console's Channels page instead of that page, with one of these
+ * codes (`?slack=<code>`); the console shows its own fixed text for each (`SLACK_RESULTS` in dbqm45/di-identity
+ * src/admin/pages.ts). A broken or used state stays a page here: it names no organization to go back to.
+ */
+export const CONSOLE_RESULTS = ['connected', 'cancelled', 'failed', 'other_organization', 'taken'] as const;
+export type ConsoleResult = (typeof CONSOLE_RESULTS)[number];
+
+/** The console is served on the suite issuer's origin (`<origin>/admin`): its address comes from SUITE_ISSUER, never from a request. */
+export function consoleChannelsPage(issuer: string, organization: string, result: ConsoleResult): string {
+  return `${new URL(issuer).origin}/admin/o/${encodeURIComponent(organization)}/channels?slack=${result}`;
+}
+
 /** Headers of that page: it carries the state in its address, so no referrer and no cache. */
 export const PAGE_HEADERS = {
   'content-type': 'text/html; charset=utf-8',

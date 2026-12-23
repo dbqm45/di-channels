@@ -8,7 +8,7 @@ import { configFrom } from '../src/config.ts';
 import { diSignature } from '../src/definition.ts';
 import { fileInstallations } from '../src/installations.ts';
 import { MANIFEST_SCOPES } from '../src/settings.ts';
-import { OAUTH_CALLBACK_PATH, STATE_TTL_MS, makeState, readState, slackOAuthFrom } from '../src/slack-oauth.ts';
+import { CONSOLE_RESULTS, OAUTH_CALLBACK_PATH, STATE_TTL_MS, makeState, readState, slackOAuthFrom } from '../src/slack-oauth.ts';
 
 // Step 3 of docs/plan-wielodostepnosc.md (contract 0.43.0): the console connects and disconnects an organization's
 // Slack workspace through Slack's OAuth install.
@@ -196,6 +196,33 @@ describe('connecting a Slack workspace from the console', () => {
     assert.ok(!forged.calls.some((x) => x.url.endsWith('/oauth.v2.access')), 'no code is exchanged without a good state');
     const { slackOAuth: _, ...noOAuth } = cfg;
     assert.equal((await handle(back('code=c'), noOAuth, forged.deps)).status, 404);
+  });
+
+  it('OA-07: with the suite link every result goes back to the console\'s Channels page with a fixed code; a broken state stays a page', async () => {
+    const linked: Config = { ...cfg, suite: { issuer: 'https://id.example.com/realms/suite', clientId: 'di-channels', clientSecret: 's', identityUrl: 'http://identity:3000' } };
+    const run = async (org: string, w: ReturnType<typeof world>, extra: Record<string, string> = { code: 'c' }) => {
+      const url = ((await handle(start(org), linked, w.deps)).body as { install_url: string }).install_url;
+      const r = await handle(back(new URLSearchParams({ ...extra, state: stateOf(url) }).toString()), linked, w.deps);
+      assert.equal(r.status, 303);
+      assert.equal(r.body, undefined);
+      assert.deepEqual({ cache: r.headers?.['cache-control'], referrer: r.headers?.['referrer-policy'] }, { cache: 'no-store', referrer: 'no-referrer' });
+      assert.ok(!r.headers?.location?.includes(stateOf(url)), 'never the state');
+      return r.headers?.location;
+    };
+    const page = (org: string, code: string) => `https://id.example.com/admin/o/${org}/channels?slack=${code}`;
+    assert.equal(await run('globex', world()), page('globex', 'connected'));
+    assert.equal(await run('globex', world(), { error: 'access_denied' }), page('globex', 'cancelled'));
+    assert.equal(await run('globex', world({ access: { ok: false, error: 'invalid_code' } })), page('globex', 'failed'));
+    const held = world();
+    held.installations.put({ team: 'T0GLOBEX', organization: 'globex', token: 'xoxb-globex-old', connected_at: '2026-12-01T00:00:00Z' });
+    assert.equal(await run('initech', held), page('initech', 'other_organization'));
+    const second = world();
+    second.installations.put({ team: 'T0FIRST', organization: 'globex', token: 'xoxb-first', connected_at: '2026-12-01T00:00:00Z' });
+    assert.equal(await run('globex', second), page('globex', 'taken'));
+    assert.deepEqual([...CONSOLE_RESULTS].sort(), ['cancelled', 'connected', 'failed', 'other_organization', 'taken']);
+    const broken = await handle(back('code=c&state=v1.abc.def'), linked, world().deps);
+    assert.equal(broken.status, 400);
+    assert.match(String(broken.body), /This link no longer works/);
   });
 
   it("OA-06: DELETE revokes and removes a workspace connected from the console; the environment's stays", async () => {

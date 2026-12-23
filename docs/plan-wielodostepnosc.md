@@ -144,6 +144,11 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
    - dbqm45/di-deploy: `DI_CHANNELS_TOKEN_KEY` (losuje `scripts/init.sh`), `SLACK_CLIENT_ID` i `SLACK_CLIENT_SECRET`
      w `env/channels.env` **[właściciel]**, ze strony aplikacji w Slacku (Basic Information).
    - Obraz przez CI, tag osobnym PR-em, Deploy z akceptacją w środowisku `prod`, wpis w `suite.yaml`.
+   - Zrobione 2026-12-23: dbqm45/di-deploy#98 (klucz w `init.sh`, `DI_CHANNELS_PUBLIC_URL` dopiero przy obu wartościach
+     ze Slacka); właściciel włączył dystrybucję publiczną, dodał adres powrotu i wpisał wartości; próba z konsoli
+     zakończona „Cancel” w Slacku dała w logu start i anulowanie.
+   - Poprawka po próbie: zamiast gołej strony DI Channels po Slacku przeglądarka wraca na stronę *Channels* konsoli z
+     kodem wyniku (`CONSOLE_RESULTS`, konsola: `SLACK_RESULTS` w dbqm45/di-identity); test OA-07.
 8. **Dokumentacja.** README (sekcja o organizacjach), `slack-setup.md` (instalacja z konsoli), rozdział „Slack”
    w instrukcji użytkownika suity (dbqm45/pdi `docs/instrukcja-uzytkownika.md`).
 
