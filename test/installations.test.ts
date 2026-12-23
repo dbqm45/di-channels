@@ -3,13 +3,15 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { handle, SETTINGS_PATH, type Config, type Deps, type Request } from '../src/app.ts';
+import { handle, NOT_YET, SETTINGS_PATH, type Config, type Deps, type Request } from '../src/app.ts';
+import { DECISION_MODAL, RECORD_DECISION_CALLBACK } from '../src/decision.ts';
 import { configFrom } from '../src/config.ts';
 import { diSignature } from '../src/definition.ts';
 import { INSTALLATIONS_FILE, fileInstallations, openToken, sealToken, tokenKeyFrom } from '../src/installations.ts';
 import { servedOrganizations, workspaceOfOrganization, workspaceOfTeam } from '../src/organizations.ts';
-import { REPORT_PROBLEM_CALLBACK } from '../src/report.ts';
-import { slackSignature } from '../src/slack.ts';
+import { REPORT_MODAL, REPORT_PROBLEM_CALLBACK } from '../src/report.ts';
+import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, slackSignature } from '../src/slack.ts';
+import { SUGGEST_REPORT_ACTION } from '../src/suggest.ts';
 import { slackUsers, suitePeople, type SuiteLink } from '../src/suite.ts';
 import { pdiSignature } from '../src/waiting.ts';
 
@@ -324,5 +326,66 @@ describe('messages from DI Decision for an organization', () => {
     assert.ok(w.slackTokens().every((t) => t === 'xoxb-globex-secret'));
     const elsewhere = await handle(signed('/pdi/escalated', { type: 'team.escalated', id: 'escalated-evt-2', item: 'evt-2', summary: 'B5', by: 'Adm', to: PERSON, reason: 'x', due: '2026-12-24', organization: 'initech' }), c, w.deps);
     assert.deepEqual(elsewhere.body, { delivered: 'no_workspace' });
+  });
+});
+
+// ------------------------------------------------------------------ step 6: actions only for the organization they serve
+describe('actions towards DI Decision and DI Definition in another organization', () => {
+  const slackReq = (path: string, body: string): Request => ({ method: 'POST', path, headers: { 'x-slack-request-timestamp': TS, 'x-slack-signature': slackSignature(SLACK, TS, body) }, body });
+  const interaction = (payload: Record<string, unknown>) => slackReq('/slack/interactions', new URLSearchParams({ payload: JSON.stringify(payload) }).toString());
+  const views = (w: ReturnType<typeof world>) => w.calls.filter((x) => x.url.endsWith('/views.open')).map((x) => JSON.stringify(JSON.parse(x.body).view));
+  const shortcutOf = (callback: string, team: string) => interaction({ type: 'message_action', callback_id: callback, trigger_id: 'trig', team: { id: team, domain: 'ws' }, channel: { id: 'C0X' }, message: { ts: '1700000000.000100', text: 'PAY-1 cannot pay' }, user: { id: 'U1' } });
+  const submit = (callback: string, team: string, values: Record<string, unknown>, metadata: Record<string, unknown>) => interaction({ type: 'view_submission', team: { id: team }, user: { id: 'U1', name: 'ola' }, view: { id: 'V1', callback_id: callback, private_metadata: JSON.stringify(metadata), state: { values } } });
+
+  it('AC-01: /di-question in another organization says it is not set up there and asks nothing', async () => {
+    const w = world();
+    const form = (team: string) => new URLSearchParams({ team_id: team, text: 'PAY-1 Does it cover refunds?', response_url: 'https://hooks.slack.com/commands/T/1/x', channel_id: 'C0X', user_id: 'U1', user_name: 'ola', trigger_id: 't1' }).toString();
+    const glx = await handle(slackReq('/slack/commands', form('T0GLOBEX')), cfg, w.deps);
+    assert.deepEqual(glx.body, { response_type: 'ephemeral', text: NOT_YET });
+    assert.ok(!w.calls.some((x) => x.url.startsWith('https://definition.example.com')), 'nothing sent to DI Definition');
+    const acme = await handle(slackReq('/slack/commands', form('T0ACME')), cfg, w.deps);
+    assert.match(String((acme.body as { text: string }).text), /Adding your question to PAY-1/);
+  });
+
+  it('AC-02: the shortcuts open a "not set up" window in another organization, the usual one in the default organization', async () => {
+    for (const callback of [ADD_QUESTION_CALLBACK, RECORD_DECISION_CALLBACK, REPORT_PROBLEM_CALLBACK]) {
+      const w = world();
+      await handle(shortcutOf(callback, 'T0GLOBEX'), cfg, w.deps);
+      await handle(shortcutOf(callback, 'T0ACME'), cfg, w.deps);
+      const [glx, acme] = views(w);
+      assert.ok(glx?.includes(NOT_YET), `${callback}: globex is told it is not set up`);
+      assert.ok(acme && !acme.includes(NOT_YET), `${callback}: acme gets the usual window`);
+      assert.deepEqual(w.slackTokens(), ['xoxb-globex-secret', 'xoxb-acme-env'], "each workspace's own token");
+    }
+  });
+
+  it('AC-03: a window sent from another organization is refused and nothing reaches DI Decision or DI Definition', async () => {
+    const w = world();
+    const decision = await handle(submit(DECISION_MODAL, 'T0GLOBEX', {}, { team: 'T0GLOBEX', channel: 'C0X', ts: '1', link: 'https://ws.slack.com/x' }), cfg, w.deps);
+    assert.deepEqual(decision.body, { response_action: 'errors', errors: { statement: NOT_YET } });
+    const report = await handle(submit(REPORT_MODAL, 'T0GLOBEX', {}, { team: 'T0GLOBEX', link: 'https://ws.slack.com/x' }), cfg, w.deps);
+    assert.deepEqual(report.body, { response_action: 'errors', errors: { title: NOT_YET } });
+    const question = await handle(submit(QUESTION_MODAL, 'T0GLOBEX', { item: { value: { value: 'PAY-1' } }, text: { value: { value: 'Refunds?' } } }, { channel: 'C0X' }), cfg, w.deps);
+    assert.deepEqual(question.body, { response_action: 'errors', errors: { item: NOT_YET } });
+    assert.ok(!w.calls.some((x) => /pdi\.example\.com|definition\.example\.com/.test(x.url)), 'no request to DI Decision or DI Definition');
+  });
+
+  it('AC-04: no "Report it?" or "Save decision" suggestion in another organization\'s watched channel, nor its buttons', async () => {
+    const c: Config = { ...cfg, suggest: { watch: ['C0X'], classifier: { apiKey: 'k', model: 'm' } } };
+    const watched = { editable: true, read: () => ({ settings: { watch: ['C0X'] }, history: [] }), write: () => {} };
+    const message = (team: string) => slackReq('/slack/events', JSON.stringify({ type: 'event_callback', team_id: team, event: { type: 'message', user: 'U1', channel: 'C0X', text: 'Checkout is broken, customers cannot pay since the release', ts: '1700000000.000200' } }));
+    let deferred = 0;
+    const w = world(c);
+    w.deps.settings = () => watched;
+    w.deps.defer = () => void deferred++;
+    await handle(message('T0GLOBEX'), c, w.deps);
+    assert.equal(deferred, 0, 'globex: nothing judged, nothing shown');
+    await handle(message('T0ACME'), c, w.deps);
+    assert.equal(deferred, 1, 'acme: the message is judged as before');
+
+    const b = world(c);
+    const value = JSON.stringify({ link: 'https://ws.slack.com/x', candidate: { title: 't', who: 'w', cannot: 'c', impact: 'i' } });
+    await handle(interaction({ type: 'block_actions', team: { id: 'T0GLOBEX' }, trigger_id: 'trig', actions: [{ action_id: SUGGEST_REPORT_ACTION, value }] }), c, b.deps);
+    assert.deepEqual(views(b), [], 'an old button from another organization opens nothing');
   });
 });

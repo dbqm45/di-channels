@@ -107,6 +107,11 @@ należy do organizacji domyślnej (`SUITE_ORGANIZATION`). Organizacja bez podł�
 `{ "delivered": "no_workspace" }`, a przestrzeń, której tokenu nie da się otworzyć, 503. `DI_CHANNELS_APPROVER`
 dotyczy tylko organizacji domyślnej.
 
+Akcje kierowane do DI Decision i DI Definition (`/di-question`, skróty „Add question to a story”, „Save a decision”,
+„Report a problem”, propozycje w obserwowanych kanałach i przyciski pod podsumowaniem wątku) działają tylko
+w przestrzeni organizacji domyślnej, dopóki te aplikacje nie obsłużą innych organizacji. W przestrzeni innej
+organizacji odpowiadają „This is not set up for your organization yet.”, a podsumowanie wątku działa, bez przycisków.
+
 Te wiadomości mają ten sam podpis co `gate.waiting` i te same godziny ciszy. Wiadomości do osób (nie do
 zatwierdzającego) działają tylko z połączeniem z suitą (sekcja 7 `slack-setup.md`).
 
