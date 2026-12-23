@@ -66,10 +66,10 @@ export function consoleSignatureProblem(secret: string, timestamp: string | unde
 }
 
 /**
- * The summary for one organization. This installation serves one suite organization; any other gets no connection.
+ * The summary for one organization: Slack when the installation serves it (organizations.ts), else no connection.
  * @param channels how many Slack channels are mapped to a DI Definition workspace
  */
-export function connectionsSummary(input: { organization: string; served: string; health: SlackHealth; channels: number; now: Date }): Record<string, unknown> {
+export function connectionsSummary(input: { organization: string; served: boolean; health: SlackHealth; channels: number; now: Date }): Record<string, unknown> {
   const { health } = input;
   const slack: Record<string, unknown> = { tool: 'slack', state: health.failure?.kind ?? 'connected' };
   if (input.channels > 0) slack.scope = { count: input.channels, unit: 'channels' };
@@ -80,7 +80,7 @@ export function connectionsSummary(input: { organization: string; served: string
     app: 'di-channels',
     organization: input.organization,
     generated_at: stamp(input.now),
-    connections: input.organization === input.served ? [slack] : [],
+    connections: input.served ? [slack] : [],
   };
 }
 

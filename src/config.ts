@@ -24,6 +24,10 @@ export function configFrom(env: Record<string, string | undefined>): Config {
   }
   const suite = suiteFrom(env);
   const model = modelFrom(env, suite.suite);
+  const connections = suiteConnectionsFrom(env);
+  const admin = suiteAdminFrom(env);
+  // SUITE_ORGANIZATION, once one of the parts that need it accepted it: the default organization (organizations.ts).
+  const organization = admin.suiteAdmin?.organization ?? connections.suiteConnections?.organization ?? model.model?.organization;
   return {
     slackSigningSecret: need('SLACK_SIGNING_SECRET'),
     slackBotToken: need('SLACK_BOT_TOKEN'),
@@ -35,8 +39,9 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     ...waitingFrom(env),
     ...suite,
     ...model,
-    ...suiteConnectionsFrom(env),
-    ...suiteAdminFrom(env),
+    ...connections,
+    ...admin,
+    ...(organization && { organization }),
   };
 }
 

@@ -12,6 +12,7 @@ const SECRET = 'console-connections-secret-0123456789';
 const NOW = new Date('2026-12-01T10:00:00Z');
 const TS = String(NOW.getTime() / 1000);
 const cfg: Config = {
+  organization: 'acme',
   slackSigningSecret: 'slack', slackBotToken: 'xoxb-test', definition: { url: 'https://definition.example.com', secret: 'di' },
   workspaces: { C0MOBILE: 'mobile', C0WEB: 'web' }, suiteConnections: { secret: SECRET, organization: 'acme' },
 };
@@ -46,7 +47,7 @@ describe('connection state for the admin console', () => {
     let answer: unknown = { ok: false, error: 'token_revoked' };
     const tracked = trackSlack((async () => new Response(JSON.stringify(answer))) as typeof fetch, health, () => NOW);
     await tracked('https://slack.com/api/chat.postMessage', { method: 'POST' });
-    const expired = connectionsSummary({ organization: 'acme', served: 'acme', health, channels: 0, now: NOW });
+    const expired = connectionsSummary({ organization: 'acme', served: true, health, channels: 0, now: NOW });
     assert.deepEqual(expired.connections, [{ tool: 'slack', state: 'expired', error: 'Slack no longer accepts the bot token: reinstall the app or set a new SLACK_BOT_TOKEN.' }]);
     answer = { ok: false, error: 'channel_not_found' };
     await tracked('https://slack.com/api/chat.postMessage', { method: 'POST' });
