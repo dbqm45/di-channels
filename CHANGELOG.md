@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.22] - 2026-12-23
+
+### Added
+
+- **slack:** limit DI Decision and DI Definition actions to one org (#39)
+
 ## [0.1.21] - 2026-12-23
 
 ### Added
