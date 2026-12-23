@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.20] - 2026-12-23
+
+### Added
+
+- **slack:** connect a Slack workspace from the suite console (#37)
+
 ## [0.1.19] - 2026-12-23
 
 ### Added
