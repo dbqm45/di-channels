@@ -1,0 +1,124 @@
+# Plan: wiele organizacji w DI Channels
+
+Etap 1, punkt 2 planu pilotu (dbqm45/pdi `docs/plan-pilot-uzytkownikow.md`, decyzja 5, wariant A): każda firma ma
+w suicie własną przestrzeń i nie widzi danych innej. Sprintdeck jest już po tej zmianie (dbqm45/sprintdeck
+`docs/plan-wielodostepnosc.md`). Ten plan robi to samo w DI Channels. Kroki idą osobnymi PR-ami, po sygnale
+właściciela.
+
+## Stan dziś
+
+Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń Slacka.
+
+- **Slack:** jeden token bota (`SLACK_BOT_TOKEN`) i opcjonalny `SLACK_TEAM_ID` ze zmiennych. Aplikację w Slacku
+  instaluje się ręcznie z manifestu (`slack-setup.md`), a token wkleja do `env/channels.env`.
+- **Organizacja:** `SUITE_ORGANIZATION` decyduje o:
+  - modelu organizacji (AN14, `suite-model.ts`);
+  - trasach konsoli suity: stan połączenia (`connections.ts`), ustawienia (`settings.ts`) i model;
+  - każda inna organizacja dostaje 404 albo pustą listę połączeń.
+- **Ustawienia powiadomień:** jeden plik `settings.json` w `DI_CHANNELS_STATE_DIR`.
+- **Połączenia z innymi aplikacjami:**
+  - do DI Decision (`PDI_URL`, „Report a problem”, decyzje) i do DI Definition (`DI_DEFINITION_URL`, pytania) po
+    jednym adresie i sekrecie;
+  - mapa kanał → przestrzeń DI Definition w `DI_CHANNELS_WORKSPACES`;
+  - zdarzenia kontraktu (`problem.reported`, `decision.recorded`) nie niosą organizacji.
+- **Wiadomości od DI Decision** (`/pdi/waiting`, `/pdi/asked`, `/pdi/digest`, `/pdi/escalated`): bez organizacji.
+  Osoby szuka się w jedynej przestrzeni Slacka po e-mailu z DI Identity, który zwraca też organizacje osoby.
+
+## Cel
+
+- Każda organizacja podłącza własną przestrzeń Slacka sama, z konsoli suity, bez właściciela suity i bez wklejania
+  tokenów.
+- Jedna przestrzeń Slacka należy do jednej organizacji. Ustawienia, model, kanały i wiadomości jednej organizacji
+  nigdy nie trafiają do drugiej.
+- Organizacja pochodzi zawsze z podpisanego źródła: z instalacji przestrzeni Slacka (żądanie podpisane przez Slacka
+  niesie `team_id`), z żądania konsoli suity podpisanego jej sekretem albo z podpisanej wiadomości DI Decision.
+  Nigdy z treści, którą wpisał użytkownik.
+- Obecna organizacja (`SUITE_ORGANIZATION`) i jej przestrzeń działają bez przerwy i bez ręcznej migracji.
+
+## Decyzje do podjęcia
+
+1. **Jak firma podłącza Slacka.**
+   - Rekomendacja: instalacja OAuth z konsoli suity. Administrator organizacji klika „Connect Slack” na ekranie
+     Connections. Konsola prosi DI Channels o link instalacji związany z organizacją i osobą. Slack wraca do DI
+     Channels z kodem, a DI Channels zapisuje token bota tej przestrzeni zaszyfrowany i przypisuje przestrzeń
+     organizacji. Jedna aplikacja Slacka suity, udostępniona do instalacji w wielu przestrzeniach (Slack: „public
+     distribution”, bez wpisu w katalogu Slacka).
+   - Alternatywa: właściciel suity dopisuje token każdej firmy do konfiguracji. Nie skaluje się, a token przechodzi
+     przez człowieka.
+2. **Przestrzeń już podłączona do innej organizacji.** Rekomendacja: odmowa z jasnym powodem; odłączyć ją może tylko
+   organizacja, która ją ma (albo właściciel suity).
+3. **Zdarzenia do DI Decision i DI Definition z przestrzeni innej organizacji.** DI Decision i DI Definition
+   obsługują dziś jedną organizację (punkty 4 i 5 planu pilotu).
+   - Rekomendacja: do czasu tych punktów „Report a problem”, zapis decyzji i „Add question to a story” działają
+     tylko w przestrzeni organizacji, którą te aplikacje obsługują (`SUITE_ORGANIZATION`). W innej przestrzeni
+     odpowiadają „This is not set up for your organization yet.” Organizację w zdarzeniach kontraktu dodajemy razem
+     z odbiorcami, w ich krokach.
+   - Alternatywa: dodać organizację do koperty zdarzeń już teraz. Wtedy zmiana kontraktu wyprzedza odbiorców, którzy
+     i tak nie umieją jej użyć.
+4. **Wiadomości od DI Decision.** Rekomendacja: opcjonalne pole `organization` w podpisanej treści. Brak pola znaczy
+   organizację domyślną (`SUITE_ORGANIZATION`) do czasu punktu 5 planu pilotu. DI Channels dostarcza wiadomość tylko
+   przez przestrzeń tej organizacji i tylko osobom, które według DI Identity do niej należą.
+
+## Kroki
+
+1. **Stan per organizacja, bez zmiany zachowania.**
+   - Ustawienia w `settings/<alias>.json`. Przy starcie istniejący `settings.json` przechodzi do organizacji
+     domyślnej (raz, z linią w logu).
+   - Model organizacji (AN14) czytany i trzymany osobno dla każdej organizacji.
+   - Trasy konsoli (połączenia, ustawienia, model) odpowiadają dla każdej organizacji, która ma podłączoną przestrzeń,
+     a nie tylko dla `SUITE_ORGANIZATION`. Inna organizacja dostaje to, co dziś: 404 albo pustą listę.
+   - `SUITE_ORGANIZATION` zostaje jako organizacja domyślna.
+   - Testy: dwie organizacje, ustawienia i model jednej nie widać w drugiej.
+2. **Przestrzenie Slacka.**
+   - Magazyn instalacji `installations.json` w `DI_CHANNELS_STATE_DIR`: `team_id` → organizacja, token bota
+     zaszyfrowany AES-256-GCM (`node:crypto`, klucz `DI_CHANNELS_TOKEN_KEY`, dane powiązane: przestrzeń
+     i organizacja), kto i kiedy podłączył. Tokenu nie ma w logach ani w żadnej odpowiedzi.
+   - Każde żądanie od Slacka (po sprawdzeniu podpisu) wybiera instalację po `team_id` z treści. Przestrzeń bez
+     instalacji: żądanie zignorowane, linia w logu bez treści.
+   - Każde wywołanie API Slacka (wiadomości, okna, `users.*`, `conversations.*`) idzie tokenem tej przestrzeni.
+   - `SLACK_BOT_TOKEN` z `SLACK_TEAM_ID` to instalacja organizacji domyślnej, czytana ze zmiennych, nie z pliku.
+     Działa jak dziś, dopóki właściciel jej nie zastąpi instalacją z konsoli.
+   - Osoba ze Slacka jest osobą suity tylko wtedy, gdy DI Identity widzi ją w organizacji tej przestrzeni.
+   - Testy: dwie przestrzenie, dwie organizacje, fałszywe API Slacka; token jednej przestrzeni nigdy nie idzie do
+     drugiej.
+3. **Instalacja z konsoli suity (OAuth).**
+   - `POST /api/suite/slack-install?organization=<alias>` podpisane jak pozostałe trasy konsoli (`SUITE_ADMIN_SECRET`),
+     w treści `by` (osoba). Odpowiedź: adres instalacji w Slacku z jednorazowym `state` (HMAC, 10 minut, związany
+     z organizacją i osobą).
+   - `GET /slack/oauth/callback`: sprawdza `state`, wymienia kod (`oauth.v2.access`, `SLACK_CLIENT_ID`,
+     `SLACK_CLIENT_SECRET`), odmawia przestrzeni innej organizacji (decyzja 2), zapisuje instalację i pokazuje
+     prostą stronę „Slack is connected to <organizacja>”.
+   - `DELETE /api/suite/slack-install?organization=<alias>`: odłączenie (`auth.revoke`, usunięcie instalacji).
+   - Stan połączenia (`connections-summary`) pokazuje przestrzeń organizacji. Nowa trasa wchodzi do kontraktu
+     (dbqm45/di-contract, wersja minor).
+   - Manifest: adres powrotu OAuth. **[właściciel]** w ustawieniach aplikacji w Slacku: „public distribution”
+     i adres powrotu.
+4. **Konsola suity (dbqm45/di-identity).** Ekran Connections: przy DI Channels „Connect Slack” i „Disconnect”, tylko
+   dla administratora organizacji. Osobny PR w di-identity.
+5. **Wiadomości od DI Decision z organizacją.**
+   - DI Channels: pole `organization` (decyzja 4), dostarczenie przez przestrzeń tej organizacji, osoby tylko z niej.
+   - dbqm45/pdi: wysyła `organization`, gdy ma `PDI_SUITE_ORGANIZATION` (jak link do pokoju Sprintdecka).
+6. **Akcje do DI Decision i DI Definition tylko dla obsługiwanej organizacji** (decyzja 3). W innej przestrzeni okna
+   i komendy odpowiadają, że to jeszcze nie jest ustawione dla tej organizacji. Propozycje „Report it?” i „Save
+   decision” w takiej przestrzeni się nie pokazują.
+7. **Wdrożenie.**
+   - dbqm45/di-deploy: `DI_CHANNELS_TOKEN_KEY` (losuje `scripts/init.sh`), `SLACK_CLIENT_ID` i `SLACK_CLIENT_SECRET`
+     w `env/channels.env` **[właściciel]**, ze strony aplikacji w Slacku (Basic Information).
+   - Obraz przez CI, tag osobnym PR-em, Deploy z akceptacją w środowisku `prod`, wpis w `suite.yaml`.
+8. **Dokumentacja.** README (sekcja o organizacjach), `slack-setup.md` (instalacja z konsoli), rozdział „Slack”
+   w instrukcji użytkownika suity (dbqm45/pdi `docs/instrukcja-uzytkownika.md`).
+
+## Czego nie robi
+
+- Nie dodaje Microsoft Teams ani Slack Enterprise Grid (jedna organizacja Slacka z wieloma przestrzeniami).
+- Nie tworzy osobnej aplikacji Slacka dla każdej firmy: jedna aplikacja suity, instalowana w wielu przestrzeniach.
+- Nie przenosi połączeń z DI Decision i DI Definition na organizacje: to kroki tych aplikacji w planie pilotu.
+- Nie dodaje bazy danych: stan zostaje w plikach na wolumenie, jak dziś.
+
+## Otwarte
+
+- Czy Slack pozwala instalować aplikację z „public distribution” bez wpisu w katalogu w dowolnej przestrzeni, także
+  na planie darmowym. Do sprawdzenia w dokumentacji Slacka przed krokiem 3.
+- Rotacja tokenów Slacka (token rotation): dziś wyłączona w manifeście. Zostaje wyłączona, chyba że Slack jej wymaga
+  dla aplikacji udostępnianych.
+- Usunięcie organizacji (etap 2 planu pilotu): odłączenie jej przestrzeni i usunięcie jej ustawień.
