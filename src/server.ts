@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { handle, type Response } from './app.ts';
 import { configFrom } from './config.ts';
 import { slackUsers, suitePeople } from './suite.ts';
-import { trackSlack, type SlackHealth } from './connections.ts';
+import { trackSlack, type SlackHealths } from './connections.ts';
+import { fileInstallations } from './installations.ts';
 import { fileMarks, memoryMarks, stateDir, type Marks } from './marks.ts';
 import { moveSettings, noOrganizationSettings, organizationSettings } from './settings.ts';
 import { SuiteModels } from './suite-model.ts';
@@ -15,6 +16,7 @@ const dir = process.env.DI_CHANNELS_STATE_DIR?.trim() ? stateDir(process.env.DI_
 const shared = dir ? fileMarks(dir, { now: () => new Date(), log }) : undefined;
 const seen: Marks = shared ?? memoryMarks();
 const settings = dir ? organizationSettings(dir, log) : noOrganizationSettings();
+const installations = dir ? fileInstallations(dir, cfg.tokenKey, log) : undefined;
 if (dir && cfg.organization) {
   const moved = moveSettings(dir, cfg.organization);
   if (moved === 'moved') log(`settings: settings.json is now the settings of the organization ${cfg.organization}`);
@@ -33,10 +35,10 @@ if (shared) {
   sweep();
   setInterval(sweep, SWEEP_MS).unref();
 }
-const slackHealth: SlackHealth = {};
+const slackHealth: SlackHealths = new Map();
 const fetchTracked = trackSlack(fetch, slackHealth, () => new Date());
-const suitePerson = cfg.suite && suitePeople(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log, slackBotToken: cfg.slackBotToken });
-const slackUserOf = cfg.suite && slackUsers(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log, slackBotToken: cfg.slackBotToken });
+const suitePerson = cfg.suite && suitePeople(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log });
+const slackUserOf = cfg.suite && slackUsers(cfg.suite, { fetch: fetchTracked, now: () => new Date(), log });
 const suiteModels = cfg.suite && cfg.model ? new SuiteModels(cfg.suite, cfg.model, { fetch, now: () => new Date(), log }) : undefined;
 const server = createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -58,6 +60,7 @@ const server = createServer((req, res) => {
       log,
       seen,
       settings,
+      ...(installations && { installations }),
       ...(suitePerson && { suitePerson }),
       ...(slackUserOf && { slackUserOf }),
       ...(suiteModels && { suiteModels }),
@@ -74,6 +77,8 @@ const port = Number(process.env.PORT ?? 3100);
 server.listen(port, () => {
   log(`di-channels on :${port}`);
   log(dir ? `delivery marks: in ${dir} (shared by replicas, kept over restarts)` : 'delivery marks: in memory (one replica; set DI_CHANNELS_STATE_DIR to keep them)');
+  const connected = installations?.organizations() ?? [];
+  log(`Slack workspaces: the environment's (${cfg.slackTeam ?? (connected.length ? 'off: set SLACK_TEAM_ID' : 'any')})${dir ? `, ${connected.length} connected to organizations${cfg.tokenKey ? '' : ' (DI_CHANNELS_TOKEN_KEY is not set: none usable, none can be added)'}` : ''}`);
   log(cfg.suite ? `suite person as author: on (di-identity ${cfg.suite.identityUrl})` : 'suite person as author: off (set SUITE_ISSUER, SUITE_CLIENT_SECRET and DI_IDENTITY_URL)');
   log(cfg.suiteAdmin ? `settings for the admin console: on (organization ${cfg.suiteAdmin.organization}${dir ? '' : ', read only without DI_CHANNELS_STATE_DIR'})` : 'settings for the admin console: off (set SUITE_ADMIN_SECRET and SUITE_ORGANIZATION)');
   log(cfg.suiteConnections ? `connection state for the admin console: on (organization ${cfg.suiteConnections.organization})` : 'connection state for the admin console: off (set SUITE_CONNECTIONS_SECRET and SUITE_ORGANIZATION)');

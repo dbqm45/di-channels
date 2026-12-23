@@ -1,3 +1,4 @@
+import { tokenKeyFrom } from './installations.ts';
 import { MIN_SECRET_LENGTH } from './connections.ts';
 import type { Config } from './app.ts';
 import { watchFrom } from './suggest.ts';
@@ -32,6 +33,7 @@ export function configFrom(env: Record<string, string | undefined>): Config {
     slackSigningSecret: need('SLACK_SIGNING_SECRET'),
     slackBotToken: need('SLACK_BOT_TOKEN'),
     ...(env.SLACK_TEAM_ID?.trim() && { slackTeam: env.SLACK_TEAM_ID.trim() }),
+    ...(env.DI_CHANNELS_TOKEN_KEY?.trim() && { tokenKey: tokenKeyFrom(env.DI_CHANNELS_TOKEN_KEY.trim()) }),
     definition: { url, secret: need('CI_CHANNELS_SIGNING_SECRET') },
     workspaces,
     ...pdiFrom(env),

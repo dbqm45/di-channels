@@ -294,8 +294,12 @@ export interface SlackInstall {
   missing_scopes: string[];
 }
 
-/** The Slack installation as `auth.test` sees it: the workspace and the manifest's scopes the token lacks; never the token. */
-export async function slackInstall(fetchImpl: typeof fetch, token: string, timeoutMs = 2000): Promise<SlackInstall> {
+/**
+ * The Slack installation as `auth.test` sees it: the workspace and the manifest's scopes the token lacks; never the
+ * token. Without a usable token (a connected workspace whose token does not open) it is an error.
+ */
+export async function slackInstall(fetchImpl: typeof fetch, token: string | undefined, timeoutMs = 2000): Promise<SlackInstall> {
+  if (!token) return { state: 'error', missing_scopes: [] };
   let res: Response;
   try {
     res = await fetchImpl('https://slack.com/api/auth.test', { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });

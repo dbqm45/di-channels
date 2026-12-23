@@ -89,7 +89,7 @@ function world(now: Date, opts: { slackDown?: boolean } = {}) {
     defer: () => undefined,
     log: (m) => void logs.push(m),
     seen: new Set(),
-    slackUserOf: slackUsers(LINK, { fetch: fakeFetch, now: () => now, log: (m) => void logs.push(m), slackBotToken: 'xoxb-test' }),
+    slackUserOf: slackUsers(LINK, { fetch: fakeFetch, now: () => now, log: (m) => void logs.push(m) }),
   };
   return { calls, logs, deps };
 }

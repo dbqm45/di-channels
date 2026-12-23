@@ -120,8 +120,9 @@ npm start
 | Zmienna | Znaczenie |
 |---|---|
 | `SLACK_SIGNING_SECRET` | Basic Information → Signing Secret aplikacji Slack |
-| `SLACK_BOT_TOKEN` | OAuth & Permissions → Bot User OAuth Token (`xoxb-…`); uprawnienia: `commands`, a dla „czeka na Ciebie” `chat:write` i `im:write` |
-| `SLACK_TEAM_ID` | opcjonalnie: tylko ta przestrzeń Slacka (`T…`) |
+| `SLACK_BOT_TOKEN` | OAuth & Permissions → Bot User OAuth Token (`xoxb-…`) przestrzeni organizacji domyślnej; uprawnienia: `commands`, a dla „czeka na Ciebie” `chat:write` i `im:write` |
+| `SLACK_TEAM_ID` | przestrzeń Slacka (`T…`) tokenu `SLACK_BOT_TOKEN`; bez niej token odpowiada każdej przestrzeni, ale tylko dopóki żadna nie jest podłączona do organizacji (niżej) |
+| `DI_CHANNELS_TOKEN_KEY` | klucz szyfrujący tokeny botów przestrzeni podłączonych do organizacji: 32 losowe bajty w base64 (`openssl rand -base64 32`); bez niego takie przestrzenie są znane, ale nieużywane |
 | `DI_DEFINITION_URL` | adres DI Definition (https; http tylko dla localhost) |
 | `CI_CHANNELS_SIGNING_SECRET` | ten sam sekret co w DI Definition |
 | `DI_CHANNELS_WORKSPACES` | opcjonalnie: `KANAŁ=przestrzeń,…` (np. `C0123ABCD=mobile`); reszta kanałów → przestrzeń domyślna |
@@ -142,6 +143,29 @@ npm start
 | `DI_CHANNELS_AI_GATEWAY_KEY` | gateway z `auth: app_key`: klucz do gatewaya organizacji (nigdy klucz dostawcy, nigdy w logu) |
 | `DI_CHANNELS_AI_GATEWAY_ALLOW_PRIVATE` | opcjonalnie `1`: gateway może być w sieci prywatnej (i na `http://localhost`); domyślnie tylko adresy publiczne |
 | `PORT` | domyślnie 3100 |
+
+### Przestrzenie Slacka i organizacje
+
+Jedna przestrzeń Slacka należy do jednej organizacji suity (plan `docs/plan-wielodostepnosc.md`, krok 2). Przestrzenie
+podłączone do organizacji są w `installations.json` w `DI_CHANNELS_STATE_DIR` (plik tylko dla właściciela): `team_id`,
+organizacja, kto i kiedy podłączył oraz token bota zaszyfrowany AES-256-GCM kluczem `DI_CHANNELS_TOKEN_KEY`, z
+przestrzenią i organizacją jako danymi powiązanymi (token przeniesiony do innej przestrzeni się nie otworzy). Tokenu
+nie ma w logu ani w żadnej odpowiedzi. Podłączanie z Admin Console przychodzi w kroku 3 planu.
+
+- Każde żądanie od Slacka, po sprawdzeniu podpisu, wybiera przestrzeń po `team_id`; każde wywołanie API Slacka idzie
+  tokenem tej przestrzeni, a organizacja (ustawienia, model, osoby) to organizacja tej przestrzeni. Przestrzeń, której
+  aplikacja nie zna, dostaje „This app is not set up for this Slack workspace.” (polecenie) albo nic, a log mówi tylko,
+  że żądanie pominięto.
+- `SLACK_BOT_TOKEN` to przestrzeń organizacji domyślnej (`SUITE_ORGANIZATION`) ze zmiennych. Przestrzeń podłączona do
+  organizacji wygrywa: gdy jej token się nie otwiera (brak klucza, inny klucz), przestrzeń jest nieczynna, a nie
+  obsługiwana tokenem ze zmiennych.
+- Wiadomości od DI Decision („czeka na Ciebie”, decyzje, przypomnienia) idą przestrzenią organizacji domyślnej; gdy
+  nie da się jej użyć, DI Channels odpowiada 503, a DI Decision ponawia.
+- Osoba ze Slacka jest osobą suity tylko wtedy, gdy DI Identity widzi ją w organizacji tej przestrzeni; pamięć
+  podręczna osób jest osobna dla każdej przestrzeni.
+- Konsola (połączenia, ustawienia, model) obsługuje organizację domyślną i każdą z podłączoną przestrzenią. Stan
+  połączenia i `auth.test` w ustawieniach dotyczą przestrzeni tej organizacji; kanały z `DI_CHANNELS_WORKSPACES`
+  liczą się tylko w przestrzeni ze zmiennych.
 
 ### Stan połączenia dla Admin Console
 
@@ -202,8 +226,8 @@ Z `SUITE_ADMIN_SECRET` i `SUITE_ORGANIZATION` konsola czyta je przez `GET` i zmi
 pola ze środowiska, czy da się je zmienić, stan instalacji w Slacku (`auth.test`: przestrzeń i uprawnienia z
 `slack/manifest.yaml`, których token nie ma; nigdy token) i 20 ostatnich zmian z autorem. Odmowy zapisu: 409 (ktoś
 zmienił ustawienia w międzyczasie), 422 z listą problemów, 403 (pole ze środowiska albo brak `DI_CHANNELS_STATE_DIR`),
-organizacja, której instalacja nie obsługuje, 404 (dziś obsługuje jedną, `SUITE_ORGANIZATION`; plan wielu
-organizacji: `docs/plan-wielodostepnosc.md`). Plik zapisuje się atomowo (plik tymczasowy i zmiana nazwy); uszkodzony
+organizacja, której instalacja nie obsługuje, 404 (obsługuje `SUITE_ORGANIZATION` i organizacje z podłączoną
+przestrzenią Slacka, wyżej). Plik zapisuje się atomowo (plik tymczasowy i zmiana nazwy); uszkodzony
 plik liczy się jak brak pliku i trafia do logu. Bez tych zmiennych trasy nie ma (404).
 
 ## Aplikacja w Slacku

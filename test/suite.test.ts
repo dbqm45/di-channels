@@ -3,11 +3,12 @@ import { describe, it } from 'node:test';
 import { handle, type Config, type Deps } from '../src/app.ts';
 import { configFrom } from '../src/config.ts';
 import { slackSignature } from '../src/slack.ts';
-import { suitePeople, within, type SuiteLink } from '../src/suite.ts';
+import { suitePeople, within, type SlackPlace, type SuiteLink } from '../src/suite.ts';
 
 const LINK: SuiteLink = { issuer: 'https://id.example.com/realms/suite', clientId: 'di-channels', clientSecret: 'secret', identityUrl: 'https://id.example.com' };
 const SUB = '7badb004-5f2f-4791-838f-9ee86d26839d';
 let clock = new Date('2026-11-23T12:00:00Z');
+const PLACE: SlackPlace = { token: 'xoxb-test', organization: 'acme', team: 'T0ACME' };
 
 /** Slack, Keycloak and di-identity in one fake; `calls` counts requests per host+path. */
 function suiteWorld(opts: { email?: string | null; identity?: number; slackError?: string; notIdentity?: boolean } = {}) {
@@ -31,7 +32,8 @@ function suiteWorld(opts: { email?: string | null; identity?: number; slackError
     return new Response('', { status: 404 });
   }) as typeof fetch;
   const logs: string[] = [];
-  const find = suitePeople(LINK, { fetch: fakeFetch, now: () => clock, log: (m) => void logs.push(m), slackBotToken: 'xoxb-test' });
+  const inner = suitePeople(LINK, { fetch: fakeFetch, now: () => clock, log: (m) => void logs.push(m) });
+  const find = (user: string, place: SlackPlace = PLACE) => inner(user, place);
   return { find, calls, bodies, logs };
 }
 
@@ -81,7 +83,7 @@ describe('the suite person behind a Slack user', () => {
 
   it('SU-04: within gives up with null when the suite is slow', async () => {
     const slow = async () => new Promise<{ sub: string; name: string }>((r) => setTimeout(() => r({ sub: SUB, name: 'x' }), 200));
-    assert.equal(await within(slow, 20)('U1'), null);
+    assert.equal(await within(slow, 20)('U1', PLACE), null);
   });
 
   it('SU-05: the setting is all three or none', () => {

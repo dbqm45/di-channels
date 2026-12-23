@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { diSignature } from './definition.ts';
 
 /**
@@ -26,11 +26,33 @@ export interface SlackHealth {
   failure?: { at: Date; kind: 'expired' | 'error' };
 }
 
-/** A fetch that notes the outcome of each Slack API call in `health` (the answer itself is passed on untouched). */
-export function trackSlack(inner: typeof fetch, health: SlackHealth, now: () => Date): typeof fetch {
+/** The health of each Slack workspace, by its bot token's fingerprint (`tokenKey`); never the token itself. */
+export type SlackHealths = Map<string, SlackHealth>;
+
+/** A short fingerprint of a bot token, to tell workspaces apart in memory without keeping the token. */
+export const tokenKey = (token: string) => createHash('sha256').update(token).digest('base64url').slice(0, 16);
+
+/** The health of the workspace with this token (empty when no call was made with it yet). */
+export const healthOf = (healths: SlackHealths | undefined, token: string | undefined): SlackHealth => (token && healths?.get(tokenKey(token))) || {};
+
+const bearerOf = (init?: RequestInit): string | undefined => {
+  const h = init?.headers;
+  const v = h instanceof Headers ? h.get('authorization') : Array.isArray(h) ? undefined : (h as Record<string, string> | undefined)?.authorization;
+  return v?.startsWith('Bearer ') ? v.slice(7) : undefined;
+};
+
+/**
+ * A fetch that notes the outcome of each Slack API call in the health of the workspace whose token it carries (the
+ * answer itself is passed on untouched).
+ */
+export function trackSlack(inner: typeof fetch, healths: SlackHealths, now: () => Date): typeof fetch {
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (!url.startsWith('https://slack.com/api/')) return inner(input, init);
+    const token = bearerOf(init);
+    if (!url.startsWith('https://slack.com/api/') || !token) return inner(input, init);
+    const key = tokenKey(token);
+    const health = healths.get(key) ?? {};
+    healths.set(key, health);
     let res: Response;
     try {
       res = await inner(input, init);
@@ -66,7 +88,8 @@ export function consoleSignatureProblem(secret: string, timestamp: string | unde
 }
 
 /**
- * The summary for one organization: Slack when the installation serves it (organizations.ts), else no connection.
+ * The summary for one organization: its Slack workspace when the installation serves it (organizations.ts), else no
+ * connection.
  * @param channels how many Slack channels are mapped to a DI Definition workspace
  */
 export function connectionsSummary(input: { organization: string; served: boolean; health: SlackHealth; channels: number; now: Date }): Record<string, unknown> {
