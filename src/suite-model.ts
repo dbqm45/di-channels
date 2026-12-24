@@ -14,8 +14,14 @@ import { SuiteTokenError, tokenSource, type SuiteLink, type TokenSource } from '
  *   (the identity service does not answer): no model at all, so nothing leaves for a model the organization may not want.
  * - **Calling.** With a connection, suggestions and summaries go only to the gateway (`gatewayFetch`), with the fast model
  *   when the organization chose one, else the default; with the suite token of the model client (SUITE_MODEL_CLIENT_ID,
- *   default `di-channels-model`, and SUITE_MODEL_CLIENT_SECRET: no role, audience di-model-gateway; never this app's
- *   service token, which has roles in the suite) or with the app's key (DI_CHANNELS_AI_GATEWAY_KEY, never a provider's key).
+ *   default `di-channels-model`, and SUITE_MODEL_CLIENT_SECRET: no role; never this app's service token, which has roles
+ *   in the suite) or with the app's key (DI_CHANNELS_AI_GATEWAY_KEY, never a provider's key).
+ * - **One organization per credential** (di-contract 0.44.1, di-identity `docs/plan-model-wielu-firm.md` step 8b, M1 and
+ *   M3). The model client's token is asked with `scope=model-gateway-<alias>`, so its audience is that organization's
+ *   `di-model-gateway:<alias>` (plus the shared `di-model-gateway` until step 8f): a gateway that received it cannot use
+ *   it at another organization's gateway. An organization without that scope gets no token at all (`invalid_scope`).
+ *   DI_CHANNELS_AI_GATEWAY_KEY goes only to the gateway of the suite's organization (SUITE_ORGANIZATION); for any other
+ *   it is `no_key`, so an organization that names its own server as its gateway never receives the installation key.
  * - **Console routes.** `GET <MODEL_PATH>/models`, `POST <MODEL_PATH>/check` and `GET <MODEL_PATH>/status`, each with
  *   `?organization=<alias>`, signed by the console with SUITE_MODEL_SECRET (the same value as MODEL_SECRET_DI_CHANNELS in
  *   di-identity) over "<timestamp>.<METHOD>.<path with query>.<body>". Without the secret they do not exist.
@@ -78,7 +84,10 @@ export interface ModelStatus {
 
 /** The installation's settings for the organization's model (config.ts); present with the suite link and SUITE_ORGANIZATION. */
 export interface SuiteModelConfig {
+  /** The organization whose model this is. */
   organization: string;
+  /** SUITE_ORGANIZATION, the only organization the installation key serves; when unset, `organization` itself. */
+  suiteOrganization?: string;
   /** SUITE_MODEL_SECRET: the console's routes exist only with it. */
   secret?: string;
   /** DI_CHANNELS_AI_GATEWAY_KEY: the key for a gateway with `auth: app_key`. */
@@ -155,7 +164,7 @@ export class SuiteModel {
     const call = (url: string, init: RequestInit) => opts.fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(IDENTITY_TIMEOUT_MS) });
     const now = () => opts.now().getTime();
     this.serviceToken = tokenSource(link, call, now);
-    if (settings.modelClientSecret) this.modelToken = tokenSource({ issuer: link.issuer, clientId: settings.modelClientId, clientSecret: settings.modelClientSecret }, call, now);
+    if (settings.modelClientSecret) this.modelToken = tokenSource({ issuer: link.issuer, clientId: settings.modelClientId, clientSecret: settings.modelClientSecret }, call, now, `model-gateway-${settings.organization}`);
   }
 
   private now(): number {
@@ -208,9 +217,15 @@ export class SuiteModel {
     return { status: res.status, text };
   }
 
+  /** Whether the installation key may go to this organization's gateway: only for the suite's organization (M3). */
+  private keyServes(): boolean {
+    return this.settings.organization === (this.settings.suiteOrganization ?? this.settings.organization);
+  }
+
   /** How the gateway is authenticated, or why it cannot be. */
   private credential(conn: ModelConnection): { get: () => Promise<{ kind: 'key' | 'token'; value: string }> } | { missing: string } {
     if (conn.auth === 'app_key') {
+      if (!this.keyServes()) return { missing: `DI_CHANNELS_AI_GATEWAY_KEY serves only the suite's organization ${this.settings.suiteOrganization}` };
       const key = this.settings.gatewayKey;
       return key ? { get: async () => ({ kind: 'key' as const, value: key }) } : { missing: 'DI_CHANNELS_AI_GATEWAY_KEY is not set' };
     }
@@ -315,7 +330,7 @@ export class SuiteModel {
   async status(ownModel: string | undefined): Promise<ModelStatus | Unavailable> {
     const conn = await this.connection(true);
     if (conn === undefined) return { unavailable: 503, message: "The suite's identity service cannot be reached." };
-    const keyOf = (c: ModelConnection | null): ModelStatus['key'] => (c?.auth === 'suite_token' ? 'not_needed' : this.settings.gatewayKey ? 'present' : c ? 'missing' : 'not_needed');
+    const keyOf = (c: ModelConnection | null): ModelStatus['key'] => (c?.auth === 'suite_token' ? 'not_needed' : this.settings.gatewayKey && this.keyServes() ? 'present' : c ? 'missing' : 'not_needed');
     if (conn === null || !conn.default_model || !conn.protocol) {
       const own = ownModel !== undefined ? { source: 'env' as const, ai: 'on' as const, ...(isGatewayModel(ownModel) && { model: ownModel }) } : { source: 'none' as const, ai: 'off' as const };
       return { app: this.app, ...own, key: keyOf(conn), ...(conn && { updated_at: conn.updated_at }) };
@@ -346,8 +361,9 @@ export const isPerson = (v: unknown): v is Person =>
 
 /**
  * The model of each organization the installation serves (organizations.ts): one `SuiteModel` per organization, made
- * when first needed, so one organization's connection, cache and gateway are never another's. The installation's
- * credentials (the model client, DI_CHANNELS_AI_GATEWAY_KEY) are the same for all of them.
+ * when first needed, so one organization's connection, cache, gateway and model client token are never another's.
+ * The model client is the same for all of them, but each asks for a token of its own organization; the installation
+ * key (DI_CHANNELS_AI_GATEWAY_KEY) serves only the suite's organization (`settings.organization`).
  */
 export class SuiteModels {
   private readonly link: SuiteLink;
@@ -367,7 +383,7 @@ export class SuiteModels {
   of(organization: string): SuiteModel {
     let model = this.made.get(organization);
     if (!model) {
-      model = new SuiteModel(this.link, { ...this.settings, organization }, this.opts);
+      model = new SuiteModel(this.link, { ...this.settings, organization, suiteOrganization: this.settings.organization }, this.opts);
       this.made.set(organization, model);
     }
     return model;
