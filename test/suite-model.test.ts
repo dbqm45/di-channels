@@ -82,6 +82,10 @@ const workingGateway = (protocol: 'anthropic' | 'openai', answeredBy?: string) =
 let connection: Record<string, unknown> | null;
 let identityDown = false;
 let tokenRequests: string[] = [];
+/** The `scope` of each model client token request (`-` when none). */
+let tokenScopes: string[] = [];
+/** Connections of organizations other than acme, by alias (step 8b); an alias missing here is unknown to the fake. */
+let others: Record<string, Record<string, unknown>> = {};
 let connectionReads = 0;
 let outside: string[] = [];
 const connectionOf = (patch: Record<string, unknown> = {}) => ({
@@ -106,8 +110,16 @@ const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
     tokenRequests.push(client);
     const known: Record<string, string> = { 'di-channels': 'dummy-suite-secret', 'di-channels-model': 'dummy-model-client-secret' };
     if (form.get('grant_type') !== 'client_credentials' || known[client] !== form.get('client_secret')) return reply(401, { error: 'invalid_client' });
-    return reply(200, { access_token: `dummy-token-of-${client}`, expires_in: 300 });
+    const scope = form.get('scope');
+    if (client === 'di-channels-model') tokenScopes.push(scope ?? '-');
+    if (scope === null) return reply(200, { access_token: `dummy-token-of-${client}`, expires_in: 300 });
+    // Like Keycloak after `configure` (di-identity step 8a): only the organizations it knows have a gateway scope.
+    const org = /^model-gateway-([a-z0-9-]+)$/.exec(scope)?.[1];
+    if (client !== 'di-channels-model' || !org || !['acme', 'globex'].includes(org)) return reply(400, { error: 'invalid_scope' });
+    return reply(200, { access_token: `dummy-token-of-${client}-for-${org}`, expires_in: 300 });
   }
+  const other = /^https:\/\/id\.example\.com\/api\/suite\/model-connection\?organization=([a-z0-9-]+)$/.exec(url)?.[1];
+  if (other && other !== 'acme' && others[other]) return reply(200, others[other]);
   if (url === `${IDENTITY}${MODEL_PATH}?organization=acme`) {
     if (identityDown) throw new TypeError('fetch failed');
     connectionReads++;
@@ -129,6 +141,8 @@ const modelOf = (patch: Partial<SuiteModelConfig> = {}) => new SuiteModel(suite,
 beforeEach(() => {
   seen = [];
   tokenRequests = [];
+  tokenScopes = [];
+  others = {};
   connectionReads = 0;
   outside = [];
   logs.length = 0;
@@ -228,7 +242,8 @@ describe('SuiteModel: the organization model', () => {
     assert.equal(await choice.ask(PROMPT), json(PROBLEM));
     const call = seen.at(-1)!;
     assert.equal(call.url, '/v1/messages');
-    assert.equal(call.headers.authorization, 'Bearer dummy-token-of-di-channels-model');
+    assert.equal(call.headers.authorization, 'Bearer dummy-token-of-di-channels-model-for-acme', "the token is for the organization's own gateway");
+    assert.deepEqual(tokenScopes, ['model-gateway-acme']);
     assert.equal(call.headers['x-api-key'], undefined, 'a suite token goes only as a bearer');
     assert.deepEqual(JSON.parse(call.body), { model: 'delivery-fast', max_tokens: 500, system: 'Answer with JSON.', messages: [{ role: 'user', content: PROMPT.user }] });
     assert.deepEqual(tokenRequests.sort(), ['di-channels', 'di-channels-model']);
@@ -527,6 +542,53 @@ describe('SuiteModels: a model per organization', () => {
     assert.equal(await models.of('globex').connection(), undefined);
     assert.ok(outside.includes(`${IDENTITY}${MODEL_PATH}?organization=globex`));
     assert.equal(((await models.of('globex').choice()) as { off?: string }).off, 'unknown', 'nothing goes to a model for globex');
+  });
+
+  it("SM-22: each organization's gateway gets a token for that organization only (scope model-gateway-<alias>)", async () => {
+    others.globex = connectionOf({ organization: 'globex' });
+    const models = new SuiteModels(suite, settingsOf(), { fetch: fakeFetch, now: () => new Date(clock), log: (m) => void logs.push(m) });
+    for (const org of ['acme', 'globex']) {
+      const choice = await models.of(org).choice();
+      assert.ok('ask' in choice, org);
+      assert.equal(await choice.ask(PROMPT), json(PROBLEM));
+      assert.equal(seen.at(-1)!.headers.authorization, `Bearer dummy-token-of-di-channels-model-for-${org}`, org);
+    }
+    assert.deepEqual(tokenScopes.sort(), ['model-gateway-acme', 'model-gateway-globex'], 'one token per organization, each asked with its own scope');
+    assert.deepEqual(outside, []);
+  });
+
+  it("SM-23: DI_CHANNELS_AI_GATEWAY_KEY goes only to the suite organization's gateway; another organization gets no_key", async () => {
+    answer = workingGateway('openai');
+    const appKey = { auth: 'app_key', protocol: 'openai', default_model: 'gpt-team', fast_model: null, listing: { at: '2026-12-18T09:12:00Z', outcome: 'listed', protocol: 'openai', models: ['gpt-team'] } };
+    connection = connectionOf(appKey);
+    others.globex = connectionOf({ organization: 'globex', ...appKey });
+    const models = new SuiteModels(suite, settingsOf({ gatewayKey: 'dummy-gateway-key' }), { fetch: fakeFetch, now: () => new Date(clock), log: (m) => void logs.push(m) });
+    const home = await models.of('acme').choice();
+    assert.ok('ask' in home, 'the suite organization keeps its key');
+    assert.equal(await home.ask(PROMPT), json(PROBLEM));
+    assert.equal(seen.at(-1)!.headers['x-api-key'], 'dummy-gateway-key');
+    seen = [];
+    const globex = models.of('globex');
+    assert.deepEqual(await globex.choice(), { off: 'no_key', text: "the organization's model gateway needs a credential DI Channels does not have (DI_CHANNELS_AI_GATEWAY_KEY serves only the suite's organization acme)" });
+    const status = await globex.status(undefined);
+    assert.deepEqual(status, { app: 'di-channels', source: 'suite', ai: 'off', reason: 'no_key', key: 'missing', model: 'gpt-team', updated_at: '2026-12-18T09:13:00Z' });
+    conforms('status', status);
+    assert.equal(((await globex.list()) as { reason: string }).reason, 'no_key');
+    assert.equal(((await globex.check('gpt-team', OLA)) as { reason: string }).reason, 'no_key');
+    assert.equal(seen.length, 0, "the installation key never reaches another organization's gateway");
+  });
+
+  it('SM-24: an organization the identity service has no gateway scope for gets no token and nothing reaches its gateway', async () => {
+    others.initech = connectionOf({ organization: 'initech' });
+    const models = new SuiteModels(suite, settingsOf(), { fetch: fakeFetch, now: () => new Date(clock), log: (m) => void logs.push(m) });
+    const listing = await models.of('initech').list();
+    assert.equal((listing as { outcome: string; reason: string }).outcome, 'failed');
+    assert.equal((listing as { reason: string }).reason, 'other');
+    const choice = await models.of('initech').choice();
+    assert.ok('ask' in choice);
+    assert.equal(await choice.ask(PROMPT), null);
+    assert.deepEqual(tokenScopes, ['model-gateway-initech', 'model-gateway-initech']);
+    assert.equal(seen.length, 0, 'invalid_scope: no token, no gateway call');
   });
 
   it('SM-21: the console may ask SUITE_MODEL_PER_MINUTE times a minute in all, whatever the organization', () => {

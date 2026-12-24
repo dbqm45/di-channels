@@ -119,7 +119,12 @@ export class SuiteTokenError extends Error {}
 export type TokenSource = (() => Promise<string>) & { reset: () => void };
 
 /** This app's own service token, or another client's of the same realm (the model client, suite-model.ts). */
-export function tokenSource(link: Pick<SuiteLink, 'issuer' | 'clientId' | 'clientSecret'>, call: (url: string, init: RequestInit) => Promise<Response>, now: () => number): TokenSource {
+/**
+ * A client_credentials token of one client, kept until shortly before it expires. `scope` asks for an optional client
+ * scope too (the model client's `model-gateway-<alias>`, di-identity step 8a); an unknown one is the identity service's
+ * `invalid_scope`, thrown as a SuiteTokenError like any other refusal, so no token is had.
+ */
+export function tokenSource(link: Pick<SuiteLink, 'issuer' | 'clientId' | 'clientSecret'>, call: (url: string, init: RequestInit) => Promise<Response>, now: () => number, scope?: string): TokenSource {
   let token = '';
   let tokenUntil = 0;
   const get = async () => {
@@ -127,7 +132,7 @@ export function tokenSource(link: Pick<SuiteLink, 'issuer' | 'clientId' | 'clien
     const res = await call(`${link.issuer}/protocol/openid-connect/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: link.clientId, client_secret: link.clientSecret }).toString(),
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: link.clientId, client_secret: link.clientSecret, ...(scope && { scope }) }).toString(),
     });
     if (!res.ok) throw new SuiteTokenError(`the suite token request answered HTTP ${res.status} for ${link.clientId}`);
     const body = (await res.json()) as { access_token?: string; expires_in?: number };

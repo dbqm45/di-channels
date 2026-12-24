@@ -153,7 +153,7 @@ npm start
 | `SUITE_MODEL_SECRET` | lista modeli, „Check the model” i stan AI dla Admin Console (ekran modelu): ten sam sekret co `MODEL_SECRET_DI_CHANNELS` w di-identity, co najmniej 32 znaki, inny niż pozostałe sekrety konsoli |
 | `SUITE_MODEL_CLIENT_SECRET` | gateway z `auth: suite_token`: sekret klienta `di-channels-model` w realmie suity (`SUITE_CLIENT_SECRET_DI_CHANNELS_MODEL` w di-identity) |
 | `SUITE_MODEL_CLIENT_ID` | opcjonalnie: klient modelu; domyślnie `di-channels-model` |
-| `DI_CHANNELS_AI_GATEWAY_KEY` | gateway z `auth: app_key`: klucz do gatewaya organizacji (nigdy klucz dostawcy, nigdy w logu) |
+| `DI_CHANNELS_AI_GATEWAY_KEY` | gateway z `auth: app_key`: klucz do gatewaya organizacji `SUITE_ORGANIZATION`, tylko jej (nigdy klucz dostawcy, nigdy w logu) |
 | `DI_CHANNELS_AI_GATEWAY_ALLOW_PRIVATE` | opcjonalnie `1`: gateway może być w sieci prywatnej (i na `http://localhost`); domyślnie tylko adresy publiczne |
 | `PORT` | domyślnie 3100 |
 
@@ -235,9 +235,13 @@ co 5 minut (po błędzie ponawia po minucie i używa ostatniej znanej odpowiedzi
 - **Organizacja ustawiła model**: propozycje i podsumowania idą tylko do jej gatewaya, modelem szybkim, gdy go wybrała,
   inaczej domyślnym; `ANTHROPIC_API_KEY` nie jest wtedy używany. Protokół (`anthropic`: `POST /v1/messages`, `openai`:
   `POST /v1/chat/completions`) wykryła konsola przy odczycie listy modeli. Przy `auth: suite_token` gateway dostaje
-  token klienta `di-channels-model` (bez żadnej roli w suicie, audience `di-model-gateway`; nigdy token konta
-  usługowego), przy `auth: app_key` klucz z `DI_CHANNELS_AI_GATEWAY_KEY`. Bez potrzebnego sekretu albo gdy model
-  zniknął z listy gatewaya, AI jest wyłączone, a log i konsola mówią dlaczego.
+  token klienta `di-channels-model` (bez żadnej roli w suicie; nigdy token konta usługowego), o który DI Channels prosi
+  z zakresem `model-gateway-<alias>` tej organizacji: odbiorca `di-model-gateway:<alias>` (do kroku 8f także wspólny
+  `di-model-gateway`), więc gateway jednej firmy nie użyje go u drugiej; organizacja bez takiego zakresu nie dostaje
+  tokenu wcale. Przy `auth: app_key` klucz z `DI_CHANNELS_AI_GATEWAY_KEY`, ale tylko dla organizacji
+  `SUITE_ORGANIZATION`; inna organizacja dostaje `no_key`, a klucz nie wychodzi pod jej adres (kontrakt 0.44.1, krok 8b
+  planu `docs/plan-model-wielu-firm.md` w `dbqm45/di-identity`). Bez potrzebnego sekretu albo gdy model zniknął z
+  listy gatewaya, AI jest wyłączone, a log i konsola mówią dlaczego.
 - **Organizacja nie ustawiła modelu** (404): jak dotąd, `ANTHROPIC_API_KEY`, a bez niego AI nie działa.
 - **Usługa tożsamości jeszcze ani razu nie odpowiedziała**: nic nie idzie do żadnego modelu, dopóki nie odpowie.
 
