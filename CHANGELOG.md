@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.24] - 2026-12-24
+
+### Fixed
+
+- **model:** scope the gateway credential to one organization (#42)
+
 ## [0.1.23] - 2026-12-23
 
 ### Added
