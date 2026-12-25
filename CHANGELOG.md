@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.25] - 2026-12-25
+
+### Added
+
+- **organizations:** name the organization in events and questions (#43)
+
 ## [0.1.24] - 2026-12-24
 
 ### Fixed
