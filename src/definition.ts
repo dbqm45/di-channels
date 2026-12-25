@@ -16,6 +16,8 @@ export interface DefinitionLink {
 export interface ChannelQuestion {
   id: string;
   platform: 'slack';
+  /** The workspace's organization when it is not the default one (`eventOrganization`); DI Definition's step 6. */
+  organization?: string;
   workspace?: string;
   item: string;
   text: string;
@@ -26,7 +28,7 @@ export interface ChannelQuestion {
 
 export type AskResult =
   | { ok: true; duplicate: boolean; url?: string; questionId: string }
-  | { ok: false; reason: 'unknown_item' | 'rejected' | 'unavailable'; detail?: string };
+  | { ok: false; reason: 'unknown_item' | 'rejected' | 'unavailable' | 'not_set_up'; detail?: string };
 
 export const diSignature = (secret: string, timestamp: string, body: string) => `v1=${createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')}`;
 
@@ -48,6 +50,8 @@ export async function askDefinition(link: DefinitionLink, q: ChannelQuestion): P
   const json = (await res.json().catch(() => ({}))) as { detail?: string; duplicate?: boolean; url?: string; question?: { id?: string } };
   if (res.ok && json.question?.id) return { ok: true, duplicate: !!json.duplicate, questionId: json.question.id, ...(json.url && { url: json.url }) };
   if (res.status === 404 && json.detail?.startsWith('No work item')) return { ok: false, reason: 'unknown_item' };
+  // DI Definition knows no such organization, or the organization has no workspace for chat questions.
+  if (res.status === 404 && /^No (organization|workspace) /.test(json.detail ?? '')) return { ok: false, reason: 'not_set_up' };
   if (res.status === 400) return { ok: false, reason: 'rejected', ...(json.detail && { detail: json.detail.slice(0, 200) }) };
   return { ok: false, reason: 'unavailable' };
 }

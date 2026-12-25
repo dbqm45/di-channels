@@ -108,9 +108,11 @@ należy do organizacji domyślnej (`SUITE_ORGANIZATION`). Organizacja bez podł�
 dotyczy tylko organizacji domyślnej.
 
 Akcje kierowane do DI Decision i DI Definition (`/di-question`, skróty „Add question to a story”, „Save a decision”,
-„Report a problem”, propozycje w obserwowanych kanałach i przyciski pod podsumowaniem wątku) działają tylko
-w przestrzeni organizacji domyślnej, dopóki te aplikacje nie obsłużą innych organizacji. W przestrzeni innej
-organizacji odpowiadają „This is not set up for your organization yet.”, a podsumowanie wątku działa, bez przycisków.
+„Report a problem”, propozycje w obserwowanych kanałach i przyciski pod podsumowaniem wątku) działają w przestrzeni
+każdej organizacji. Zdarzenie albo pytanie z przestrzeni innej niż domyślna ma w podpisanej treści `organization`
+(kontrakt 0.44.0), a organizacji domyślnej idzie bez pola, jak dawniej. Gdy DI Decision (403) albo DI Definition
+(404 „No organization” lub „No workspace”) tej organizacji nie obsługuje, osoba widzi „This is not set up for your
+organization yet.”, a nic nie zostaje zapisane.
 
 Te wiadomości mają ten sam podpis co `gate.waiting` i te same godziny ciszy. Wiadomości do osób (nie do
 zatwierdzającego) działają tylko z połączeniem z suitą (sekcja 7 `slack-setup.md`).
@@ -168,8 +170,8 @@ serwera ustawia to raz (`slack-setup.md`, punkt 11). Co działa w której organi
 | przestrzeń Slacka | ze zmiennych (`SLACK_BOT_TOKEN`) albo z konsoli | tylko z konsoli |
 | ustawienia powiadomień i model AI | Admin Console → *Channels*, *AI model* | to samo, osobno dla organizacji |
 | wiadomości od DI Decision | tak | tak, gdy DI Decision wyśle je z polem `organization` tej organizacji |
-| `/di-question`, skróty, propozycje „Report it?” i „Save decision” | tak | „This is not set up for your organization yet.” (DI Definition i DI Decision obsługują dziś jedną organizację) |
-| podsumowanie wątku | z przyciskami „Save decision” i „Report it” | bez przycisków |
+| `/di-question`, skróty, propozycje „Report it?” i „Save decision” | tak, bez pola `organization` | tak, z polem `organization`; „This is not set up for your organization yet.”, gdy DI Decision albo DI Definition jej nie obsługuje |
+| podsumowanie wątku | z przyciskami „Save decision” i „Report it” | to samo |
 
 Żadna organizacja nie widzi przestrzeni, ustawień, osób ani wiadomości innej; log nie podaje treści z żadnej z nich.
 

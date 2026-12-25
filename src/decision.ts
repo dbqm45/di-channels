@@ -1,3 +1,4 @@
+import { NOT_YET } from './organizations.ts';
 import { CONTRACT_VERSION } from './report.ts';
 import type { DecisionDraft } from './suggest.ts';
 
@@ -52,8 +53,11 @@ export function parseDecision(values: Record<string, Record<string, { value?: st
   return Object.keys(errors).length ? { errors } : { decision: { statement: text('statement'), why: text('why') } };
 }
 
-/** `decision.recorded` for pdi. The event id is the window's id (a repeat is one decision); the thread is the origin. */
-export function decisionEvent(args: { windowId: string; occurredAt: Date; decision: DecisionDraft; state: DecisionState; decidedBy: string; decidedById?: string }) {
+/**
+ * `decision.recorded` for pdi. The event id is the window's id (a repeat is one decision); the thread is the origin.
+ * `organization` is the workspace's organization when it is not the default one (`eventOrganization`).
+ */
+export function decisionEvent(args: { windowId: string; occurredAt: Date; decision: DecisionDraft; state: DecisionState; decidedBy: string; decidedById?: string; organization?: string }) {
   const { state } = args;
   const ref = `${state.channel}/${state.ts}`;
   return {
@@ -62,6 +66,7 @@ export function decisionEvent(args: { windowId: string; occurredAt: Date; decisi
     occurred_at: args.occurredAt.toISOString().replace(/\.\d{3}Z$/, 'Z'),
     source: 'di-channels',
     contract_version: CONTRACT_VERSION,
+    ...(args.organization && { organization: args.organization }),
     payload: {
       decision_type: 'slack.thread_decision',
       ref,
@@ -77,12 +82,14 @@ export function decisionEvent(args: { windowId: string; occurredAt: Date; decisi
   };
 }
 
-export type DecisionResult = { ok: true; duplicate: boolean; decision: string; url?: string } | { ok: false; reason: 'rejected' | 'unavailable'; detail?: string };
+export type DecisionResult = { ok: true; duplicate: boolean; decision: string; url?: string } | { ok: false; reason: 'rejected' | 'unavailable' | 'not_set_up'; detail?: string };
 
 export const decisionText = (r: DecisionResult): string =>
   r.ok
     ? `${r.duplicate ? 'Already saved' : 'Saved'} as ${r.decision} in DI Decision.`
-    : r.reason === 'rejected'
+    : r.reason === 'not_set_up'
+      ? NOT_YET
+      : r.reason === 'rejected'
       ? `DI Decision did not accept the decision${r.detail ? `: ${r.detail}` : ''}.`
       : 'DI Decision did not answer. Press Save again in a moment — sending the same window twice does not save it twice.';
 

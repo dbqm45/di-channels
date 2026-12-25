@@ -135,8 +135,9 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
 6. **Akcje do DI Decision i DI Definition tylko dla obsługiwanej organizacji** (decyzja 3). W innej przestrzeni okna
    i komendy odpowiadają, że to jeszcze nie jest ustawione dla tej organizacji. Propozycje „Report it?” i „Save
    decision” w takiej przestrzeni się nie pokazują.
-   - Zrobione 2026-12-23: `linked()` w `src/app.ts` (organizacja przestrzeni = `SUITE_ORGANIZATION`); w przestrzeni
-     innej organizacji `/di-question` i skróty „Add question to a story”, „Save a decision”, „Report a problem”
+   - Zrobione 2026-12-23, zdjęte w kroku 9: `linked()` w `src/app.ts` (organizacja przestrzeni =
+     `SUITE_ORGANIZATION`); w przestrzeni innej organizacji `/di-question` i skróty „Add question to a story”,
+     „Save a decision”, „Report a problem”
      odpowiadają „This is not set up for your organization yet.”, wysłane okno jest odrzucone bez żądania do DI Decision
      i DI Definition, propozycje w obserwowanych kanałach się nie pokazują, a podsumowanie wątku nie ma przycisków
      „Save decision” i „Report it”; testy AC-01–AC-04.
@@ -154,6 +155,19 @@ Jedna instalacja DI Channels obsługuje jedną organizację i jedną przestrzeń
    - Zrobione 2026-12-23: README „Przestrzenie Slacka i organizacje” z tabelą, co działa w której organizacji;
      `slack-setup.md` punkt 11 (operator raz, administrator organizacji, objawy); w pdi rozdział „Slack” z
      podłączaniem przestrzeni firmy.
+9. **Organizacja w zdarzeniach do DI Decision i DI Definition** (po kroku 6 obu odbiorców: dbqm45/pdi
+   `docs/plan-wielodostepnosc.md`, dbqm45/ci_for_sdlc `docs/plan-wielodostepnosc.md`). Zdejmuje ograniczenie z kroku 6.
+   - Zrobione 2026-12-25 (kontrakt 0.44.2):
+     - `eventOrganization()` w `src/organizations.ts`: alias przestrzeni, gdy to nie organizacja domyślna; organizacja
+       domyślna wysyła zdarzenia i pytania bez pola, dokładnie jak dawniej, więc odbiorca jednej organizacji nadal je
+       przyjmuje;
+     - `problem.reported` i `decision.recorded` mają w kopercie `organization`, a pytanie do DI Definition
+       (`POST /api/webhooks/channels`) to samo pole w treści; oba podpisane jak reszta;
+     - `linked()` zniknęło: `/di-question`, skróty, propozycje w obserwowanych kanałach (tylko w kanałach, które
+       wybrał administrator tej organizacji) i przyciski pod podsumowaniem działają w każdej podłączonej przestrzeni;
+     - odmowa odbiorcy (DI Decision 403, DI Definition 404 „No organization …” albo „No workspace …”) daje osobie
+       „This is not set up for your organization yet.”, a log nie podaje aliasu;
+     - testy OR-01–OR-05 zastąpiły AC-01–AC-04.
 
 ## Czego nie robi
 
