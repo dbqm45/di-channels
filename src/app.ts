@@ -8,7 +8,7 @@ import { CONTEXT_MESSAGES, SUGGEST_DECISION_ACTION, SUGGEST_DISMISS_ACTION, SUGG
 import { sendDecision } from './report.ts';
 import { providerAsk, type Ask } from './model.ts';
 import { MODEL_PATH, isPerson, type SuiteModelConfig, type SuiteModels, type Unavailable } from './suite-model.ts';
-import { organizationOfPdi, serves, workspaceOfOrganization, workspaceOfTeam, type Workspace } from './organizations.ts';
+import { eventOrganization, NOT_YET, organizationOfPdi, serves, workspaceOfOrganization, workspaceOfTeam, type Workspace } from './organizations.ts';
 import type { InstallationStore, Person } from './installations.ts';
 import { OAUTH_CALLBACK_PATH, PAGE_HEADERS, consoleChannelsPage, exchangeCode, installUrl, makeState, readState, resultPage, revokeToken, type ConsoleResult, type SlackOAuth } from './slack-oauth.ts';
 import { isGatewayModel } from './gateway.ts';
@@ -114,12 +114,13 @@ const eventId = (team: string, trigger: string) => `slack-${team}-${trigger}`.re
 export function replyText(r: AskResult, key: string): string {
   if (r.ok) return `${r.duplicate ? 'Already added' : 'Added'}: your question is on ${key}${r.url ? ` — ${r.url}` : ''}. It counts for readiness once the Product Owner accepts it.`;
   if (r.reason === 'unknown_item') return `There is no story ${key} in DI Definition. Check the key and try again.`;
+  if (r.reason === 'not_set_up') return NOT_YET;
   if (r.reason === 'rejected') return `DI Definition did not accept the question${r.detail ? `: ${r.detail}` : ''}.`;
   return 'DI Definition did not answer. Try again in a moment — sending the same question twice does not add it twice.';
 }
 
 /** What happened to a question, for the log: never its text. */
-export const outcome = (r: AskResult) => (r.ok ? (r.duplicate ? 'already added' : 'added') : r.reason === 'rejected' ? 'rejected by DI Definition' : r.reason === 'unknown_item' ? 'no such story' : 'DI Definition did not answer');
+export const outcome = (r: AskResult) => (r.ok ? (r.duplicate ? 'already added' : 'added') : r.reason === 'rejected' ? 'rejected by DI Definition' : r.reason === 'unknown_item' ? 'no such story' : r.reason === 'not_set_up' ? 'not set up in DI Definition for the organization' : 'DI Definition did not answer');
 
 export async function handle(req: Request, cfg: Config, deps: Deps): Promise<Response> {
   if (req.method === 'GET' && req.path === '/health') return ok({ ok: true });
@@ -406,31 +407,24 @@ function placeOf(cfg: Config, deps: Deps, team: string | undefined): Workspace |
   return place;
 }
 
-/**
- * Whether this workspace's organization may use the actions towards DI Decision and DI Definition (decision 3 of
- * docs/plan-wielodostepnosc.md): only the default organization (SUITE_ORGANIZATION) until those apps serve others.
- */
-const linked = (cfg: Config, place: Workspace): boolean => place.organization === cfg.organization;
-
-/** What a person in another organization's workspace is told instead of an action towards DI Decision or DI Definition. */
-export const NOT_YET = 'This is not set up for your organization yet.';
-
-const notYetModal = (title: string) => ({ type: 'modal', title: { type: 'plain_text', text: title }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: NOT_YET } }] });
+/** What a person is told when DI Decision or DI Definition does not serve the workspace's organization (step 9). */
+export { NOT_YET } from './organizations.ts';
 
 async function command(form: URLSearchParams, cfg: Config, deps: Deps): Promise<Response> {
   const team = form.get('team_id') ?? '';
   const place = placeOf(cfg, deps, team);
   if (!place) return ok({ response_type: 'ephemeral', text: 'This app is not set up for this Slack workspace.' });
-  if (!linked(cfg, place)) return ok({ response_type: 'ephemeral', text: NOT_YET });
   const parsed = parseCommand(form.get('text') ?? '');
   if ('help' in parsed) return ok({ response_type: 'ephemeral', text: parsed.help });
   const responseUrl = form.get('response_url') ?? '';
   if (!RESPONSE_URL.test(responseUrl)) return { status: 400 };
   const channel = form.get('channel_id') ?? '';
   const user = form.get('user_id') ?? '';
+  const organization = eventOrganization(cfg, place);
   const q: ChannelQuestion = {
     id: eventId(team, form.get('trigger_id') ?? `${channel}-${deps.now().getTime()}`),
     platform: 'slack',
+    ...(organization && { organization }),
     ...(place.source === 'env' && cfg.workspaces[channel] && { workspace: cfg.workspaces[channel] }),
     item: parsed.key,
     text: parsed.text,
@@ -465,7 +459,7 @@ async function events(req: Request, cfg: Config, deps: Deps): Promise<Response> 
   if (e.type === 'url_verification') return ok({ challenge: e.challenge ?? '' });
   if (req.headers['x-slack-retry-num'] || !cfg.suggest || !cfg.pdi || e.type !== 'event_callback') return ok();
   const place = placeOf(cfg, deps, e.team_id);
-  if (!place || !linked(cfg, place)) return ok(); // "Report it?" and "Save decision" only where DI Decision is set up
+  if (!place) return ok();
   const m = e.event;
   if (m?.type !== 'message' || m.subtype || m.bot_id || !m.user || !m.text || !m.channel || !m.ts) return ok();
   const reply = !!m.thread_ts && m.thread_ts !== m.ts;
@@ -566,7 +560,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     const res = await deps.fetch('https://slack.com/api/views.open', {
       method: 'POST',
       headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${place.token}` },
-      body: JSON.stringify({ trigger_id: p.trigger_id, view: linked(cfg, place) ? questionModal(state, itemKeyIn(text), text) : notYetModal('Question for a story') }),
+      body: JSON.stringify({ trigger_id: p.trigger_id, view: questionModal(state, itemKeyIn(text), text) }),
     }).catch(() => undefined);
     const answer = (await res?.json().catch(() => undefined)) as { ok?: boolean; error?: string } | undefined;
     if (!answer?.ok) deps.log(`views.open failed: ${answer?.error ?? 'no answer'}`);
@@ -582,7 +576,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     if (action?.action_id === SUGGEST_REPORT_ACTION || action?.action_id === SUGGEST_DECISION_ACTION) {
       const ref = parseSuggestion(action.value);
       const team = p.team?.id ?? '';
-      const view = !ref || !cfg.pdi || !linked(cfg, place) ? undefined : ref.decision && ref.at ? decisionModal({ team, channel: ref.at.channel, ts: ref.at.ts, link: ref.link, draft: ref.decision }) : ref.candidate ? reportModal({ team, link: ref.link }, ref.candidate) : undefined;
+      const view = !ref || !cfg.pdi ? undefined : ref.decision && ref.at ? decisionModal({ team, channel: ref.at.channel, ts: ref.at.ts, link: ref.link, draft: ref.decision }) : ref.candidate ? reportModal({ team, link: ref.link }, ref.candidate) : undefined;
       if (view) {
         const answer = await slackApi(deps, place.token, 'views.open', { trigger_id: p.trigger_id, view });
         if (!answer.ok) deps.log(`views.open failed: ${answer.error ?? 'no answer'}`);
@@ -626,9 +620,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
           deps.log('summary: the model did not answer');
           return void (await answer({ text: 'I could not summarize this thread right now. Try again in a moment.' }));
         }
-        // Another organization gets the summary without "Save decision" and "Report it" (decision 3).
-        const actions = linked(cfg, place);
-        const ref = { link, ...(actions && s.decision && { decision: s.decision, at: { channel, ts: rootTs } }), ...(actions && s.problem && { candidate: s.problem }) };
+        const ref = { link, ...(s.decision && { decision: s.decision, at: { channel, ts: rootTs } }), ...(s.problem && { candidate: s.problem }) };
         deps.log(`summary: shown to the person who asked (${s.decision ? 'decision' : 'no decision'}, ${s.problem ? 'problem' : 'no problem'})`);
         await answer({ text: 'Thread summary', blocks: suggestionBlocks(ref, s.summary) });
       })(),
@@ -642,9 +634,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     const channel = p.channel?.id ?? '';
     const ts = p.message?.ts ?? '';
     const link = messageLink(p.team?.domain, channel, ts) ?? `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(channel)}&message_ts=${encodeURIComponent(ts)}`;
-    const view = !linked(cfg, place)
-      ? notYetModal('Save a decision')
-      : cfg.pdi
+    const view = cfg.pdi
       ? decisionModal({ team, channel, ts, link })
       : { type: 'modal', title: { type: 'plain_text', text: 'Save a decision' }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Saving decisions is not set up for this workspace yet. Ask the person who installed DI Suite.' } }] };
     const answer = await slackApi(deps, place.token, 'views.open', { trigger_id: p.trigger_id, view });
@@ -654,7 +644,6 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
 
   // The decision window sent: DI Decision records it within Slack's time limit; the same window twice is one decision.
   if (p.type === 'view_submission' && p.view?.callback_id === DECISION_MODAL) {
-    if (!linked(cfg, place)) return ok({ response_action: 'errors', errors: { statement: NOT_YET } });
     if (!cfg.pdi) return ok({ response_action: 'errors', errors: { statement: 'Saving decisions is not set up for this workspace' } });
     const parsed = parseDecision(p.view.state?.values ?? {});
     if ('errors' in parsed) return ok({ response_action: 'errors', errors: parsed.errors });
@@ -668,7 +657,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     state = { ...state, team: state.team || (p.team?.id ?? '') };
     const user = p.user?.id ?? '';
     const author = await authorOf(user, p.user?.name || p.user?.username || user, deps.suitePerson && within(deps.suitePerson, MODAL_SUITE_MS), place);
-    const event = decisionEvent({ windowId: p.view.id ?? `${user}-${deps.now().getTime()}`, occurredAt: deps.now(), decision: parsed.decision, state, decidedBy: author.name, ...(author.suite_id && { decidedById: author.suite_id }) });
+    const event = decisionEvent({ windowId: p.view.id ?? `${user}-${deps.now().getTime()}`, occurredAt: deps.now(), decision: parsed.decision, state, decidedBy: author.name, ...(author.suite_id && { decidedById: author.suite_id }), organization: eventOrganization(cfg, place) });
     const r = await sendDecision({ ...cfg.pdi, fetch: deps.fetch, timeoutMs: cfg.modalTimeoutMs ?? 2500 }, event);
     deps.log(`decision from the window: ${r.ok ? (r.duplicate ? 'already saved' : 'saved') : r.reason === 'rejected' ? 'rejected by DI Decision' : 'DI Decision did not answer'}`);
     if (!r.ok) return ok({ response_action: 'errors', errors: { statement: decisionText(r) } });
@@ -688,9 +677,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
   if (p.type === 'message_action' && p.callback_id === REPORT_PROBLEM_CALLBACK) {
     const team = p.team?.id ?? '';
     const link = messageLink(p.team?.domain, p.channel?.id, p.message?.ts) ?? `https://slack.com/app_redirect?team=${encodeURIComponent(team)}&channel=${encodeURIComponent(p.channel?.id ?? '')}`;
-    const view = !linked(cfg, place)
-      ? notYetModal('Report a problem')
-      : cfg.pdi
+    const view = cfg.pdi
       ? reportModal({ team, link })
       : { type: 'modal', title: { type: 'plain_text', text: 'Report a problem' }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Reporting problems is not set up for this workspace yet. Ask the person who installed DI Suite.' } }] };
     const answer = await slackApi(deps, place.token, 'views.open', { trigger_id: p.trigger_id, view });
@@ -700,7 +687,6 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
 
   // The window sent: DI Decision records it within Slack's time limit; the same window sent twice is one report.
   if (p.type === 'view_submission' && p.view?.callback_id === REPORT_MODAL) {
-    if (!linked(cfg, place)) return ok({ response_action: 'errors', errors: { title: NOT_YET } });
     if (!cfg.pdi) return ok({ response_action: 'errors', errors: { title: 'Reporting is not set up for this workspace' } });
     const parsed = parseReport(p.view.state?.values ?? {});
     if ('errors' in parsed) return ok({ response_action: 'errors', errors: parsed.errors });
@@ -713,7 +699,7 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
     if (!state.link) return ok({ response_action: 'errors', errors: { title: 'The message link is missing — close this window and start again from the message' } });
     const user = p.user?.id ?? '';
     const author = await authorOf(user, p.user?.name || p.user?.username || user, deps.suitePerson && within(deps.suitePerson, MODAL_SUITE_MS), place);
-    const event = reportEvent({ windowId: p.view.id ?? `${user}-${deps.now().getTime()}`, occurredAt: deps.now(), report: parsed.report, state, user, ...(author.suite_id && { suiteId: author.suite_id }) });
+    const event = reportEvent({ windowId: p.view.id ?? `${user}-${deps.now().getTime()}`, occurredAt: deps.now(), report: parsed.report, state, user, ...(author.suite_id && { suiteId: author.suite_id }), organization: eventOrganization(cfg, place) });
     const r = await sendReport({ ...cfg.pdi, fetch: deps.fetch, timeoutMs: cfg.modalTimeoutMs ?? 2500 }, event);
     deps.log(`problem report from the shortcut: ${reportOutcome(r)}`);
     // A failure stays in the window: the person presses Report again and the same window id keeps it one report.
@@ -726,7 +712,6 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
 
   // The modal sent: ask DI Definition within Slack's time limit and show the result in the modal.
   if (p.type === 'view_submission' && p.view?.callback_id === QUESTION_MODAL) {
-    if (!linked(cfg, place)) return ok({ response_action: 'errors', errors: { item: NOT_YET } });
     const values = p.view.state?.values ?? {};
     const key = (values.item?.value?.value ?? '').trim().toUpperCase();
     const text = (values.text?.value?.value ?? '').trim();
@@ -739,9 +724,11 @@ async function interaction(form: URLSearchParams, cfg: Config, deps: Deps): Prom
       /* no channel: default workspace */
     }
     const user = p.user?.id ?? '';
+    const organization = eventOrganization(cfg, place);
     const q: ChannelQuestion = {
       id: eventId(p.team?.id ?? '', p.trigger_id ?? `${user}-${deps.now().getTime()}`),
       platform: 'slack',
+      ...(organization && { organization }),
       ...(place.source === 'env' && cfg.workspaces[state.channel] && { workspace: cfg.workspaces[state.channel] }),
       item: key,
       text,

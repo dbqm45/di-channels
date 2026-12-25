@@ -13,6 +13,8 @@ import { ORG } from './connections.ts';
  *   workspace wins over the environment's, also for the default organization.
  * - A message from DI Decision belongs to the organization its signed body names (`organization`, decision 4), else to
  *   the default organization.
+ * - What a workspace sends to DI Decision and DI Definition names its organization in the signed body when it is not
+ *   the default one (`eventOrganization`, step 9); the default organization's events stay as they were.
  */
 export interface Workspace {
   /** Slack's `team_id`; undefined for the environment's workspace without SLACK_TEAM_ID. */
@@ -64,3 +66,14 @@ export function organizationOfPdi(cfg: Config, body: unknown): { organization: s
   if (named === undefined) return { organization: cfg.organization };
   return typeof named === 'string' && ORG.test(named) ? { organization: named } : { problem: 'organization: one suite organization alias' };
 }
+
+/** What a person is told when DI Decision or DI Definition does not serve the workspace's organization. */
+export const NOT_YET = 'This is not set up for your organization yet.';
+
+/**
+ * The `organization` a workspace's events and questions carry (step 9, contract 0.44.0 `event.organization`): the
+ * workspace's organization when it is not the default one, else none, so the default organization's events are
+ * exactly what they were before organizations and a receiver that serves one organization keeps taking them.
+ */
+export const eventOrganization = (cfg: Pick<Config, 'organization'>, place: Pick<Workspace, 'organization'>): string | undefined =>
+  place.organization !== undefined && place.organization !== cfg.organization ? place.organization : undefined;

@@ -14,6 +14,7 @@ import { ADD_QUESTION_CALLBACK, QUESTION_MODAL, slackSignature } from '../src/sl
 import { SUGGEST_REPORT_ACTION } from '../src/suggest.ts';
 import { slackUsers, suitePeople, type SuiteLink } from '../src/suite.ts';
 import { pdiSignature } from '../src/waiting.ts';
+import { violations } from './schema.ts';
 
 // Step 2 of docs/plan-wielodostepnosc.md: Slack workspaces connected to organizations, each with its own sealed bot
 // token; every Slack request and every Slack API call uses the workspace's own token, never another's.
@@ -329,48 +330,111 @@ describe('messages from DI Decision for an organization', () => {
   });
 });
 
-// ------------------------------------------------------------------ step 6: actions only for the organization they serve
-describe('actions towards DI Decision and DI Definition in another organization', () => {
+// ------------------------------------------------------------------ step 9: actions in every organization, named in the signed body
+describe('actions towards DI Decision and DI Definition name the organization', () => {
   const slackReq = (path: string, body: string): Request => ({ method: 'POST', path, headers: { 'x-slack-request-timestamp': TS, 'x-slack-signature': slackSignature(SLACK, TS, body) }, body });
   const interaction = (payload: Record<string, unknown>) => slackReq('/slack/interactions', new URLSearchParams({ payload: JSON.stringify(payload) }).toString());
   const views = (w: ReturnType<typeof world>) => w.calls.filter((x) => x.url.endsWith('/views.open')).map((x) => JSON.stringify(JSON.parse(x.body).view));
   const shortcutOf = (callback: string, team: string) => interaction({ type: 'message_action', callback_id: callback, trigger_id: 'trig', team: { id: team, domain: 'ws' }, channel: { id: 'C0X' }, message: { ts: '1700000000.000100', text: 'PAY-1 cannot pay' }, user: { id: 'U1' } });
   const submit = (callback: string, team: string, values: Record<string, unknown>, metadata: Record<string, unknown>) => interaction({ type: 'view_submission', team: { id: team }, user: { id: 'U1', name: 'ola' }, view: { id: 'V1', callback_id: callback, private_metadata: JSON.stringify(metadata), state: { values } } });
-
-  it('AC-01: /di-question in another organization says it is not set up there and asks nothing', async () => {
+  const field = (v: Record<string, string>) => Object.fromEntries(Object.entries(v).map(([k, value]) => [k, { value: { value } }]));
+  const reportValues = field({ title: 'Checkout fails', who: 'Customers', cannot: 'Pay', impact: 'Lost orders' });
+  const decisionValues = field({ statement: 'Ship on Friday', why: 'The fix is in' });
+  const questionValues = field({ item: 'PAY-1', text: 'Refunds?' });
+  const eventSchema = JSON.parse(readFileSync(new URL('../contract/event.schema.json', import.meta.url), 'utf8'));
+  const envelope = { ...eventSchema, required: eventSchema.required.filter((k: string) => k !== 'payload') };
+  /** A world whose DI Decision and DI Definition answer as given, recording what they were sent and the headers. */
+  const answering = (pdi: () => Response, definition: () => Response) => {
     const w = world();
+    const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
+    const slack = w.deps.fetch;
+    w.deps.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.startsWith('https://pdi.example.com') || u.startsWith('https://definition.example.com')) {
+        sent.push({ url: u, headers: init?.headers as Record<string, string>, body: String(init?.body ?? '') });
+        return u.startsWith('https://pdi.example.com') ? pdi() : definition();
+      }
+      return slack(url, init);
+    }) as typeof fetch;
+    return { ...w, sent };
+  };
+  const recorded = () => answering(
+    () => Response.json({ status: 'new', problem: 'PRB-7', decision: 'DEC-3' }, { status: 202 }),
+    () => Response.json({ question: { id: 'q-1' }, duplicate: false }),
+  );
+
+  it('OR-01: /di-question names another organization to DI Definition; the default organization sends what it did', async () => {
     const form = (team: string) => new URLSearchParams({ team_id: team, text: 'PAY-1 Does it cover refunds?', response_url: 'https://hooks.slack.com/commands/T/1/x', channel_id: 'C0X', user_id: 'U1', user_name: 'ola', trigger_id: 't1' }).toString();
-    const glx = await handle(slackReq('/slack/commands', form('T0GLOBEX')), cfg, w.deps);
-    assert.deepEqual(glx.body, { response_type: 'ephemeral', text: NOT_YET });
-    assert.ok(!w.calls.some((x) => x.url.startsWith('https://definition.example.com')), 'nothing sent to DI Definition');
-    const acme = await handle(slackReq('/slack/commands', form('T0ACME')), cfg, w.deps);
-    assert.match(String((acme.body as { text: string }).text), /Adding your question to PAY-1/);
+    for (const [team, organization] of [['T0GLOBEX', 'globex'], ['T0ACME', undefined]] as const) {
+      const w = recorded();
+      const pending: Promise<unknown>[] = [];
+      w.deps.defer = (p) => void pending.push(p);
+      const r = await handle(slackReq('/slack/commands', form(team)), cfg, w.deps);
+      assert.match(String((r.body as { text: string }).text), /Adding your question to PAY-1/);
+      await Promise.all(pending);
+      const [q] = w.sent;
+      assert.ok(q, `${team}: the question reaches DI Definition`);
+      const body = JSON.parse(q.body);
+      assert.equal(body.organization, organization, team);
+      if (!organization) assert.ok(!('organization' in body), 'no field at all for the default organization');
+      assert.equal(q.headers['x-di-signature'], diSignature('di', q.headers['x-di-timestamp']!, q.body), 'the organization is signed with the body');
+    }
   });
 
-  it('AC-02: the shortcuts open a "not set up" window in another organization, the usual one in the default organization', async () => {
+  it('OR-02: the shortcuts open the usual windows in every organization, each with its own token', async () => {
     for (const callback of [ADD_QUESTION_CALLBACK, RECORD_DECISION_CALLBACK, REPORT_PROBLEM_CALLBACK]) {
       const w = world();
       await handle(shortcutOf(callback, 'T0GLOBEX'), cfg, w.deps);
       await handle(shortcutOf(callback, 'T0ACME'), cfg, w.deps);
       const [glx, acme] = views(w);
-      assert.ok(glx?.includes(NOT_YET), `${callback}: globex is told it is not set up`);
-      assert.ok(acme && !acme.includes(NOT_YET), `${callback}: acme gets the usual window`);
-      assert.deepEqual(w.slackTokens(), ['xoxb-globex-secret', 'xoxb-acme-env'], "each workspace's own token");
+      assert.ok(glx && !glx.includes(NOT_YET), `${callback}: globex gets the usual window`);
+      assert.equal(glx.replaceAll('T0GLOBEX', 'T0ACME'), acme, `${callback}: the same window in both`);
+      assert.deepEqual(w.slackTokens(), ['xoxb-globex-secret', 'xoxb-acme-env']);
     }
   });
 
-  it('AC-03: a window sent from another organization is refused and nothing reaches DI Decision or DI Definition', async () => {
-    const w = world();
-    const decision = await handle(submit(DECISION_MODAL, 'T0GLOBEX', {}, { team: 'T0GLOBEX', channel: 'C0X', ts: '1', link: 'https://ws.slack.com/x' }), cfg, w.deps);
-    assert.deepEqual(decision.body, { response_action: 'errors', errors: { statement: NOT_YET } });
-    const report = await handle(submit(REPORT_MODAL, 'T0GLOBEX', {}, { team: 'T0GLOBEX', link: 'https://ws.slack.com/x' }), cfg, w.deps);
-    assert.deepEqual(report.body, { response_action: 'errors', errors: { title: NOT_YET } });
-    const question = await handle(submit(QUESTION_MODAL, 'T0GLOBEX', { item: { value: { value: 'PAY-1' } }, text: { value: { value: 'Refunds?' } } }, { channel: 'C0X' }), cfg, w.deps);
-    assert.deepEqual(question.body, { response_action: 'errors', errors: { item: NOT_YET } });
-    assert.ok(!w.calls.some((x) => /pdi\.example\.com|definition\.example\.com/.test(x.url)), 'no request to DI Decision or DI Definition');
+  it('OR-03: a report and a decision from another organization carry its alias in the signed envelope, within the contract', async () => {
+    for (const [team, organization] of [['T0GLOBEX', 'globex'], ['T0ACME', undefined]] as const) {
+      const w = recorded();
+      const report = await handle(submit(REPORT_MODAL, team, reportValues, { team, link: 'https://ws.slack.com/x' }), cfg, w.deps);
+      assert.equal((report.body as { response_action: string }).response_action, 'update', JSON.stringify(report.body));
+      const decision = await handle(submit(DECISION_MODAL, team, decisionValues, { team, channel: 'C0X', ts: '1700000000.000100', link: 'https://ws.slack.com/x' }), cfg, w.deps);
+      assert.equal((decision.body as { response_action: string }).response_action, 'update', JSON.stringify(decision.body));
+      assert.equal(w.sent.length, 2);
+      for (const e of w.sent) {
+        const event = JSON.parse(e.body);
+        assert.equal(event.organization, organization, `${team} ${event.type}`);
+        if (!organization) assert.ok(!('organization' in event), 'the default organization sends no field');
+        const { payload: _payload, ...head } = event;
+        assert.deepEqual(violations(envelope, head, 'event'), [], `${team} ${event.type}`);
+        assert.equal(e.headers['x-pdi-signature'], pdiSignature('p', e.headers['x-pdi-timestamp']!, e.body));
+      }
+    }
   });
 
-  it('AC-04: no "Report it?" or "Save decision" suggestion in another organization\'s watched channel, nor its buttons', async () => {
+  it('OR-04: when DI Decision or DI Definition does not serve the organization, the person is told so; other answers stay', async () => {
+    const w = answering(() => Response.json({ error: 'refused' }, { status: 403 }), () => Response.json({ detail: 'No organization globex' }, { status: 404 }));
+    const report = await handle(submit(REPORT_MODAL, 'T0GLOBEX', reportValues, { team: 'T0GLOBEX', link: 'https://ws.slack.com/x' }), cfg, w.deps);
+    assert.deepEqual(report.body, { response_action: 'errors', errors: { title: NOT_YET } });
+    const decision = await handle(submit(DECISION_MODAL, 'T0GLOBEX', decisionValues, { team: 'T0GLOBEX', channel: 'C0X', ts: '1', link: 'https://ws.slack.com/x' }), cfg, w.deps);
+    assert.deepEqual(decision.body, { response_action: 'errors', errors: { statement: NOT_YET } });
+    const question = await handle(submit(QUESTION_MODAL, 'T0GLOBEX', questionValues, { channel: 'C0X' }), cfg, w.deps);
+    assert.ok(JSON.stringify(question.body).includes(NOT_YET), JSON.stringify(question.body));
+    assert.ok(w.logs.some((l) => l.includes('not set up in DI Decision for the organization')));
+    assert.ok(w.logs.some((l) => l.includes('not set up in DI Definition for the organization')));
+    assert.ok(!w.logs.some((l) => l.includes('globex')), 'no alias in the log');
+
+    const noWorkspace = answering(() => Response.json({}, { status: 500 }), () => Response.json({ detail: 'No workspace default in the organization globex' }, { status: 404 }));
+    const q2 = await handle(submit(QUESTION_MODAL, 'T0GLOBEX', questionValues, { channel: 'C0X' }), cfg, noWorkspace.deps);
+    assert.ok(JSON.stringify(q2.body).includes(NOT_YET), 'an organization without a workspace for questions is not set up either');
+    const unknown = answering(() => Response.json({}, { status: 500 }), () => Response.json({ detail: 'No work item PAY-1' }, { status: 404 }));
+    const q3 = await handle(submit(QUESTION_MODAL, 'T0GLOBEX', questionValues, { channel: 'C0X' }), cfg, unknown.deps);
+    assert.deepEqual(q3.body, { response_action: 'errors', errors: { item: 'There is no story PAY-1 in DI Definition' } });
+    const down = await handle(submit(REPORT_MODAL, 'T0GLOBEX', reportValues, { team: 'T0GLOBEX', link: 'https://ws.slack.com/x' }), cfg, noWorkspace.deps);
+    assert.match(JSON.stringify(down.body), /DI Decision did not answer/, 'a 500 is still "did not answer"');
+  });
+
+  it("OR-05: another organization's watched channel gets suggestions, and their buttons open the window", async () => {
     const c: Config = { ...cfg, suggest: { watch: ['C0X'], classifier: { apiKey: 'k', model: 'm' } } };
     const watched = { editable: true, read: () => ({ settings: { watch: ['C0X'] }, history: [] }), write: () => {} };
     const message = (team: string) => slackReq('/slack/events', JSON.stringify({ type: 'event_callback', team_id: team, event: { type: 'message', user: 'U1', channel: 'C0X', text: 'Checkout is broken, customers cannot pay since the release', ts: '1700000000.000200' } }));
@@ -379,13 +443,12 @@ describe('actions towards DI Decision and DI Definition in another organization'
     w.deps.settings = () => watched;
     w.deps.defer = () => void deferred++;
     await handle(message('T0GLOBEX'), c, w.deps);
-    assert.equal(deferred, 0, 'globex: nothing judged, nothing shown');
-    await handle(message('T0ACME'), c, w.deps);
-    assert.equal(deferred, 1, 'acme: the message is judged as before');
+    assert.equal(deferred, 1, 'globex: the message is judged in its own watched channel');
 
     const b = world(c);
     const value = JSON.stringify({ link: 'https://ws.slack.com/x', candidate: { title: 't', who: 'w', cannot: 'c', impact: 'i' } });
     await handle(interaction({ type: 'block_actions', team: { id: 'T0GLOBEX' }, trigger_id: 'trig', actions: [{ action_id: SUGGEST_REPORT_ACTION, value }] }), c, b.deps);
-    assert.deepEqual(views(b), [], 'an old button from another organization opens nothing');
+    assert.equal(views(b).length, 1, 'the report window opens');
+    assert.deepEqual(b.slackTokens(), ['xoxb-globex-secret']);
   });
 });
