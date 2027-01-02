@@ -2,6 +2,12 @@
 
 Notable changes, newest first. Entries are written by `npm run release` from Conventional Commits (RELEASING.md).
 
+## [0.1.28] - 2027-01-02
+
+### Added
+
+- **slack:** add the operator command deleting an organization (#46)
+
 ## [0.1.27] - 2027-01-01
 
 ### Fixed
