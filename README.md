@@ -216,6 +216,18 @@ manifeście).
   połączenia i `auth.test` w ustawieniach dotyczą przestrzeni tej organizacji; kanały z `DI_CHANNELS_WORKSPACES`
   liczą się tylko w przestrzeni ze zmiennych.
 
+**Usunięcie organizacji** (krok 7 planu `docs/plan-usuwanie-organizacji.md` w dbqm45/pdi, polecenie operatora suity po
+`org freeze` w DI Identity): `node src/delete-organization.ts <alias> --dry-run` liczy, co zniknie, a
+`--confirm <alias>` odłącza przestrzeń Slacka organizacji tak jak `DELETE` z konsoli (`auth.revoke`, wpis znika
+z `installations.json`) i usuwa `settings/<alias>.json` z historią zmian. Na serwerze:
+`docker compose exec channels node src/delete-organization.ts <alias> --confirm <alias>`. Działający serwer czyta oba
+pliki przy każdym żądaniu, więc przestaje obsługiwać organizację bez restartu. Organizacji domyślnej
+(`SUITE_ORGANIZATION`, przestrzeń ze zmiennych) nie usuwa. Wynik to jedna linia JSON z liczbami (`slackWorkspaces`,
+`tokenRevoked`, `settingsFiles`), bez tokenów, przestrzeni i osób. Gdy Slack nie odpowiada, nic nie jest usuwane (kod 1)
+i wystarczy uruchomić polecenie ponownie; gdy Slack odmówi unieważnienia albo tokenu nie da się tu otworzyć, wpis i tak
+znika, a firma usuwa aplikację DI Channels ze swojej przestrzeni sama. Znaczniki dostarczeń nie niosą organizacji (to
+skróty identyfikatorów wiadomości) i znikają same po 14 dniach.
+
 ### Stan połączenia dla Admin Console
 
 Z `SUITE_CONNECTIONS_SECRET` i `SUITE_ORGANIZATION` DI Channels odpowiada na `GET /api/suite/connections?organization=<alias>`

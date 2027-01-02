@@ -111,14 +111,24 @@ export async function exchangeCode(fetchImpl: typeof fetch, oauth: SlackOAuth, c
   return { ok: true, team: team.id, teamName: typeof team.name === 'string' && team.name.trim() ? team.name.trim().slice(0, 120) : team.id, token: body.access_token, scopes };
 }
 
-/** Revokes a workspace's bot token (Slack then removes the app from it); false when Slack did not confirm. */
-export async function revokeToken(fetchImpl: typeof fetch, token: string, timeoutMs = 3000): Promise<boolean> {
+/**
+ * Revokes a workspace's bot token (Slack then removes the app from it): `revoked`, `refused` (Slack answered without
+ * revoking, e.g. the token was already revoked or the app removed) or `no-answer` (Slack could not be reached).
+ */
+export async function revokeOutcome(fetchImpl: typeof fetch, token: string, timeoutMs = 3000): Promise<'revoked' | 'refused' | 'no-answer'> {
+  let body: unknown;
   try {
     const res = await fetchImpl('https://slack.com/api/auth.revoke', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Bearer ${token}` }, body: '', signal: AbortSignal.timeout(timeoutMs) });
-    return ((await res.json()) as { ok?: unknown }).ok === true;
+    body = await res.json();
   } catch {
-    return false;
+    return 'no-answer';
   }
+  return (body as { ok?: unknown } | null)?.ok === true ? 'revoked' : 'refused';
+}
+
+/** Revokes a workspace's bot token (Slack then removes the app from it); false when Slack did not confirm. */
+export async function revokeToken(fetchImpl: typeof fetch, token: string, timeoutMs = 3000): Promise<boolean> {
+  return (await revokeOutcome(fetchImpl, token, timeoutMs)) === 'revoked';
 }
 
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
